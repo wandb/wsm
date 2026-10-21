@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	oppreflight "github.com/wandb/operator/pkg/preflight"
+	operatorPreflight "github.com/wandb/operator/pkg/preflight"
 	"github.com/wandb/wsm/pkg/kubectl"
 	"github.com/wandb/wsm/pkg/preflight"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -33,8 +33,6 @@ func PreflightCmd() *cobra.Command {
 		Use:   "preflight <cr-file>",
 		Short: "Run the operator's preflight checks against a v2 WeightsAndBiases CR file",
 		Args:  cobra.ExactArgs(1),
-		// Hidden until the operator ships pkg/preflight; until then every run fails.
-		Hidden: !preflight.Available,
 		Long: `Run the operator's preflight checks client-side against a v2 WeightsAndBiases CR file.
 
 		  Checks are selected from the operator's preflight registry: each registered CR field
@@ -121,7 +119,7 @@ func printPreflightPlan(plan []preflight.PlannedRun, opts preflight.ExecOptions)
 	fmt.Println()
 }
 
-func joinResourceReqs(reqs []oppreflight.ResourceReq) string {
+func joinResourceReqs(reqs []operatorPreflight.ResourceReq) string {
 	parts := make([]string, len(reqs))
 	for i, r := range reqs {
 		parts[i] = string(r)

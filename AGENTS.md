@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Repository guidance for coding agents working on wsm.
 
 ## What this is
 
@@ -19,6 +19,7 @@ User-facing docs live under `docs/` (getting-started, deployment per cloud, conf
 
 ```bash
 make build          # builds ./wsm from ./cmd/wsm
+make test           # runs the unit tests with the build's Go tags
 make fmt            # gofmt; CI fails if `git diff --exit-code` is dirty after
 make lint           # installs golangci-lint v2.15.0 then runs `go vet` + golangci-lint
 make lint-fix       # golangci-lint --fix
@@ -97,12 +98,8 @@ v1 architecture is unchanged from before the v2 work — the orchestration trian
 
 ## Updating wsm when the operator changes
 
-Two skills, used together:
-
-- **`audit-operator-diff`** (`.claude/skills/audit-operator-diff/SKILL.md`) — read-only audit between two operator refs. Produces `.claude/audit-report.md` with categorized findings (🔍 Pre-flight, 🚫 Breaks, ⚠️ Mismatches, ➕ Missing capabilities, ℹ️ Internal-only) and a user-approved fix list. Use independently for code review / release planning.
-- **`sync-operator`** (`.claude/skills/sync-operator/SKILL.md`) — invokes `audit-operator-diff` first, then bumps `go.mod`, applies the approved fix list, updates docs, and smoke-tests on Kind.
-
-Typical flow: `/sync-operator` → audit runs → user approves fixes → sync applies them → verify. Both skills require a local clone of `github.com/wandb/operator` (typically at `../operator`) and OrbStack running for the smoke-test stage.
+- **[`audit-operator-diff`](.agents/skills/audit-operator-diff/SKILL.md)** compares the committed operator pin with a published ref or the operator checkout selected by `go.work`. It records findings and the approved fix list in `.agents/audit-report.md`.
+- **[`sync-operator`](.agents/skills/sync-operator/SKILL.md)** runs the audit, applies approved fixes, and verifies the result. Use `$sync-operator local` to build against the active workspace or `$sync-operator <ref>` to pin a published version. Published-ref verification can use Kind with a running container runtime.
 
 For the rare case where v1 needs an edit, the skill defers to the v1 update playbook below — v1 is otherwise frozen.
 

@@ -20,7 +20,8 @@ release-on-merge.yaml reads it to decide the version bump cut on merge to main.
 # Test Plan
 
 <!--
-How was this tested? There is no unit-test suite; give the actual commands/steps:
+List the checks you ran and their results. Common checks include the following.
+  • make test           — runs unit tests with the build's Go tags
   • make build          — compiles clean
   • make lint           — go vet + golangci-lint clean
   • ./wsm list          — v1 sanity, no cluster needed
@@ -35,4 +36,4 @@ How was this tested? There is no unit-test suite; give the actual commands/steps
 - [ ] Format clean (`make fmt` leaves no diff)
 - [ ] `go.mod` / `go.sum` tidy (`go mod tidy` leaves no diff)
 - [ ] I/AI have tested the changes on this PR
-- [ ] Docs (`docs/`, `docs/reference/commands.md`, `docs/reference/cr-fields.md`) / `CLAUDE.md` updated if behavior changed
+- [ ] Docs (`docs/`, `docs/reference/commands.md`, `docs/reference/cr-fields.md`) / `AGENTS.md` updated if behavior changed

@@ -23,16 +23,16 @@ Or download the archive for your platform by hand from the [releases page](https
 ### Requirements
 
 - **git**, to clone this repository
-- **Go 1.27.3 or later** (matches `go.mod`; older toolchains will not build)
+- **Go 1.27.4 or later** (matches `go.mod`; older toolchains will not build)
 - **make**
 
 `make build` builds with `CGO_ENABLED=0 -tags containers_image_openpgp`, so no C compiler or system libraries are needed. Only a plain `go build` without that tag needs `gcc`, `pkg-config` and `gpgme`.
 
 > **Go version**: distro packages (for example RHEL's `go-toolset`) are often too old to build WSM.
-> Install an upstream Go 1.27.3+ from <https://go.dev/dl/> instead, e.g.:
+> Install an upstream Go 1.27.4+ from <https://go.dev/dl/> instead, e.g.:
 > ```bash
-> curl -fsSLO https://go.dev/dl/go1.27.3.linux-amd64.tar.gz
-> sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.27.3.linux-amd64.tar.gz
+> curl -fsSLO https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
+> sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.27.4.linux-amd64.tar.gz
 > export PATH=$PATH:/usr/local/go/bin
 > ```
 > On macOS: `brew install go`.

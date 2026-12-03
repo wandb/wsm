@@ -216,36 +216,30 @@ func TestExecuteChecksOfflineSkipsClusterChecks(t *testing.T) {
 	}
 }
 
-func TestExecuteChecksPassesReleaseAndObjectStoreOptions(t *testing.T) {
+func TestExecuteChecksPassesOptionalComponentConfig(t *testing.T) {
+	components := &operatorPreflight.OptionalComponentConfig{
+		MOCOEnabled:              true,
+		RedisOperatorEnabled:     false,
+		SeaweedFSOperatorEnabled: true,
+	}
 	check := operatorPreflight.Check{
-		Name:         "releaseOptions",
+		Name:         "componentConfig",
 		Type:         operatorPreflight.TypeStatic,
 		ResourceReqs: []operatorPreflight.ResourceReq{operatorPreflight.ReqReadOnly},
 		NewSpec:      func() any { return &map[string]any{} },
 		Run: func(_ context.Context, _ any, env operatorPreflight.Env) operatorPreflight.Result {
-			if env.OperatorVersion != "2.0.0-beta.11" || env.OperatorChartVersion != "v2.0.0-beta.11" ||
-				env.OperatorChartRepository != "oci://registry.example.com/wandb/charts/operator" ||
-				env.WSMVersion != "v2.21.3" || !env.ObjectStoreWriteProbe || env.Wandb == nil ||
-				env.Wandb.Version != "0.86.2" {
+			if env.OptionalComponents != components {
 				return operatorPreflight.Result{
-					Check: "releaseOptions", Outcome: operatorPreflight.OutcomeFail,
-					Message: "release or object-store options were not passed through",
+					Check: "componentConfig", Outcome: operatorPreflight.OutcomeFail,
+					Message: "optional component config was not passed through",
 				}
 			}
-			return operatorPreflight.Result{Check: "releaseOptions", Outcome: operatorPreflight.OutcomePass}
+			return operatorPreflight.Result{Check: "componentConfig", Outcome: operatorPreflight.OutcomePass}
 		},
 	}
 	plan := []PlannedRun{{Check: check, FieldPath: "spec", value: map[string]any{}}}
-	cr := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
-		"wandb": map[string]any{"version": "0.86.2"},
-	}}}
-	runs := ExecuteChecks(context.Background(), cr, plan, ExecOptions{
-		OperatorVersion:         "2.0.0-beta.11",
-		OperatorChartVersion:    "v2.0.0-beta.11",
-		OperatorChartRepository: "oci://registry.example.com/wandb/charts/operator",
-		WSMVersion:              "v2.21.3",
-		ObjectStoreWriteProbe:   true,
-	})
+	runs := ExecuteChecks(context.Background(), &unstructured.Unstructured{}, plan,
+		ExecOptions{OptionalComponents: components})
 	if len(runs) != 1 || runs[0].Result.Outcome != operatorPreflight.OutcomePass {
 		t.Fatalf("runs = %+v, want one passing result", runs)
 	}

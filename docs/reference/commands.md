@@ -986,10 +986,9 @@ Access is one or more of `readOnly`, `readWrite` and `resourceCreate`. The check
 | `--context` | current context | Kubeconfig context used to read Secret-backed values (`valueFrom.secretKeyRef`) |
 | `--wandb-namespace` | the CR's `metadata.namespace` | Namespace the CR will be deployed to; overrides `metadata.namespace` and is where referenced Secrets are read |
 | `--offline` | `false` | Do not contact Kubernetes or read Secrets. Cluster checks are reported `SKIPPED`; static and connection checks using literal values still run from the local machine. |
-| `--operator-chart-version` | `2.0.0-beta.10` | Operator chart version checked by `releaseCompatibilityCheck`; a leading `v` is accepted. |
-| `--operator-version` | chart version | Operator image version checked against the chart and server manifest. |
-| `--operator-chart-repository` | CR mirror or public W&B | OCI repository containing the operator chart. |
-| `--object-store-write-probe` | `false` | Opt external object-store checks into a write/read/delete probe. |
+| `--moco-enabled` | `true` | Effective `moco.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
+| `--redis-operator-enabled` | `true` | Effective `redis-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
+| `--seaweedfs-operator-enabled` | `true` | Effective `seaweedfs-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
 
 #### What happens when you run it
 

@@ -1,6 +1,6 @@
 GO_VERSION = 1.27.4
 
-GOLANGCI_LINT_VERSION = v2.14.0
+GOLANGCI_LINT_VERSION = v2.15.0
 
 # Set environment variables to suppress linker warnings on macOS
 ifeq ($(shell uname),Darwin)

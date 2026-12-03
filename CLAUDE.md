@@ -20,7 +20,7 @@ User-facing docs live under `docs/` (getting-started, deployment per cloud, conf
 ```bash
 make build          # builds ./wsm from ./cmd/wsm
 make fmt            # gofmt; CI fails if `git diff --exit-code` is dirty after
-make lint           # installs golangci-lint v2.14.0 then runs `go vet` + golangci-lint
+make lint           # installs golangci-lint v2.15.0 then runs `go vet` + golangci-lint
 make lint-fix       # golangci-lint --fix
 make safe-update-deps  # go get -u ./... && go mod tidy
 ```

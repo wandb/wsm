@@ -25,7 +25,7 @@ Install the latest release binary (Linux / macOS; on Windows download the `.zip`
 curl -fsSL https://raw.githubusercontent.com/wandb/wsm/main/install.sh | bash
 ```
 
-Or build from source, which requires **Go 1.27.3+**:
+Or build from source, which requires **Go 1.27.4+**:
 
 ```bash
 git clone https://github.com/wandb/wsm

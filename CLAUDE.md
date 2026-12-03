@@ -20,12 +20,12 @@ User-facing docs live under `docs/` (getting-started, deployment per cloud, conf
 ```bash
 make build          # builds ./wsm from ./cmd/wsm
 make fmt            # gofmt; CI fails if `git diff --exit-code` is dirty after
-make lint           # installs golangci-lint v2.14.0 then runs `go vet` + golangci-lint
+make lint           # installs golangci-lint v2.15.0 then runs `go vet` + golangci-lint
 make lint-fix       # golangci-lint --fix
 make safe-update-deps  # go get -u ./... && go mod tidy
 ```
 
-Go **1.27.3** is required (matches `go.mod` and CI). On macOS the Makefile sets `CGO_LDFLAGS=-Wl,-w` to suppress linker warnings from the `containers/image` dependency.
+Go **1.27.4** is required (matches `go.mod` and CI). On macOS the Makefile sets `CGO_LDFLAGS=-Wl,-w` to suppress linker warnings from the `containers/image` dependency.
 
 Two Helm SDKs are imported simultaneously by design:
 - `helm.sh/helm/v3` — used only by the legacy `pkg/helm` package serving v1 commands.

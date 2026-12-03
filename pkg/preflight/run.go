@@ -64,11 +64,22 @@ type ExecOptions struct {
 	// plan has a cluster check to run.
 	Mapper meta.RESTMapper
 	// OperatorVersion is compared against the server manifest's
-	// requiredOperatorVersion; empty skips the comparison.
+	// requiredOperatorVersion and against OperatorChartVersion.
 	OperatorVersion string
+	// OperatorChartVersion is the Helm chart release whose OCI tag is checked.
+	OperatorChartVersion string
+	// OperatorChartRepository overrides the chart OCI repository. Empty lets the
+	// operator check derive a mirror from spec.global.imageRegistry or use public W&B.
+	OperatorChartRepository string
+	// WSMVersion is compared with the selected operator chart. The CLI supplies
+	// its build-stamped version automatically.
+	WSMVersion string
 	// RegistryAuth pulls the server manifest from a private registry; nil pulls
 	// anonymously.
 	RegistryAuth *manifest.RegistryAuth
+	// ObjectStoreWriteProbe opts external object-store checks into a temporary
+	// write/read/delete cycle. False keeps them read-only.
+	ObjectStoreWriteProbe bool
 	// Client reads cluster objects for TypeCluster checks and creates probe pods.
 	// Set it to pin the run to one cluster; nil builds one from wsm's kubectl
 	// config, i.e. whatever context wsm currently targets.
@@ -145,10 +156,18 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		resolve = SecretResolver(cr.GetNamespace())
 	}
 	env := preflight.Env{
-		Resolve:         resolve,
-		Mapper:          opts.Mapper,
-		OperatorVersion: opts.OperatorVersion,
-		RegistryAuth:    opts.RegistryAuth,
+		Resolve:                 resolve,
+		Mapper:                  opts.Mapper,
+		OperatorVersion:         opts.OperatorVersion,
+		OperatorChartVersion:    opts.OperatorChartVersion,
+		OperatorChartRepository: opts.OperatorChartRepository,
+		WSMVersion:              opts.WSMVersion,
+		RegistryAuth:            opts.RegistryAuth,
+		ObjectStoreWriteProbe:   opts.ObjectStoreWriteProbe,
+	}
+	var crSpec v2.WeightsAndBiasesSpec
+	if rawSpec, ok := cr.Object["spec"]; ok && decodeInto(rawSpec, &crSpec) == nil {
+		env.Wandb = &crSpec.Wandb
 	}
 	switch {
 	case opts.Client != nil:
@@ -174,94 +193,6 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 				env.Client = c
 			}
 		}
-		// Left nil on error: checks that read objects then report skipped instead of aborting the run.
-		if cfg, err := kubectl.GetConfig(); err == nil {
-			if c, err := client.New(cfg, client.Options{}); err == nil {
-				env.Reader = c
-				// Safe to hand out: runPreflight already got confirmation for resourceCreate checks.
-				env.Client = c
-			}
-		}
-		seen[p.Check.Name] = true
-		out = append(out, p.Check)
-	}
-	return out
-}
-
-func willRun(c operatorPreflight.Check, opts ExecOptions) bool {
-	return !opts.Offline || c.Type != operatorPreflight.TypeCluster
-}
-
-// plansClusterCheck avoids discovery (and a cluster connection) when no cluster
-// check will run.
-func plansClusterCheck(plan []PlannedRun, opts ExecOptions) bool {
-	for _, p := range plan {
-		if p.Check.Type == operatorPreflight.TypeCluster && willRun(p.Check, opts) {
-			return true
-		}
-	}
-	return false
-}
-
-// ExecuteChecks runs a plan from PlanChecks. Confirmation is the caller's job:
-// ExecuteChecks runs every check opts allows.
-func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []PlannedRun, opts ExecOptions) []CheckRun {
-	resolve := opts.Resolve
-	switch {
-	case resolve != nil:
-	case opts.Offline:
-		resolve = offlineResolver
-	default:
-		resolve = SecretResolver(cr.GetNamespace())
-	}
-	env := operatorPreflight.Env{
-		Resolve:         resolve,
-		Mapper:          opts.Mapper,
-		OperatorVersion: opts.OperatorVersion,
-		RegistryAuth:    opts.RegistryAuth,
-	}
-	if env.Mapper == nil && plansClusterCheck(plan, opts) {
-		// Left nil on error: cluster checks then report unknown instead of aborting the run.
-		if m, err := kubectl.RefreshRESTMapper(); err == nil {
-			env.Mapper = m
-		}
-	}
-	skip := skipList(cr)
-
-	runs := make([]CheckRun, 0, len(plan))
-	for _, p := range plan {
-		name := p.Check.Name
-		run := CheckRun{FieldPath: p.FieldPath}
-		switch spec := p.Check.NewSpec(); {
-		case skip[name]:
-			run.Result = operatorPreflight.Result{Check: name, Outcome: operatorPreflight.OutcomeSkipped}
-		case !willRun(p.Check, opts):
-			run.Result = operatorPreflight.Result{Check: name, Outcome: operatorPreflight.OutcomeSkipped, Message: fmt.Sprintf("%s check not run offline", p.Check.Type)}
-		case decodeInto(p.value, spec) != nil:
-			run.Result = operatorPreflight.Result{Check: name, Outcome: operatorPreflight.OutcomeUnknown, Message: fmt.Sprintf("cannot decode %s", p.FieldPath)}
-		default:
-			run.Result = p.Check.Run(ctx, spec, env)
-		}
-		runs = append(runs, run)
-	}
-	env.Namespace = cr.GetNamespace()
-	skip := skipList(cr)
-
-	runs := make([]CheckRun, 0, len(plan))
-	for _, p := range plan {
-		name := p.Check.Name
-		run := CheckRun{FieldPath: p.FieldPath}
-		switch spec := p.Check.NewSpec(); {
-		case skip[name]:
-			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeSkipped}
-		case !willRun(p.Check, opts):
-			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeSkipped, Message: fmt.Sprintf("%s check not run offline", p.Check.Type)}
-		case decodeInto(p.value, spec) != nil:
-			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeUnknown, Message: fmt.Sprintf("cannot decode %s", p.FieldPath)}
-		default:
-			run.Result = p.Check.Run(ctx, spec, env)
-		}
-		runs = append(runs, run)
 	}
 	env.Namespace = cr.GetNamespace()
 	skip := skipList(cr)

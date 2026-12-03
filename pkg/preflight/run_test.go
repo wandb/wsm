@@ -216,6 +216,41 @@ func TestExecuteChecksOfflineSkipsClusterChecks(t *testing.T) {
 	}
 }
 
+func TestExecuteChecksPassesReleaseAndObjectStoreOptions(t *testing.T) {
+	check := operatorPreflight.Check{
+		Name:         "releaseOptions",
+		Type:         operatorPreflight.TypeStatic,
+		ResourceReqs: []operatorPreflight.ResourceReq{operatorPreflight.ReqReadOnly},
+		NewSpec:      func() any { return &map[string]any{} },
+		Run: func(_ context.Context, _ any, env operatorPreflight.Env) operatorPreflight.Result {
+			if env.OperatorVersion != "2.0.0-beta.11" || env.OperatorChartVersion != "v2.0.0-beta.11" ||
+				env.OperatorChartRepository != "oci://registry.example.com/wandb/charts/operator" ||
+				env.WSMVersion != "v2.21.3" || !env.ObjectStoreWriteProbe || env.Wandb == nil ||
+				env.Wandb.Version != "0.86.2" {
+				return operatorPreflight.Result{
+					Check: "releaseOptions", Outcome: operatorPreflight.OutcomeFail,
+					Message: "release or object-store options were not passed through",
+				}
+			}
+			return operatorPreflight.Result{Check: "releaseOptions", Outcome: operatorPreflight.OutcomePass}
+		},
+	}
+	plan := []PlannedRun{{Check: check, FieldPath: "spec", value: map[string]any{}}}
+	cr := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
+		"wandb": map[string]any{"version": "0.86.2"},
+	}}}
+	runs := ExecuteChecks(context.Background(), cr, plan, ExecOptions{
+		OperatorVersion:         "2.0.0-beta.11",
+		OperatorChartVersion:    "v2.0.0-beta.11",
+		OperatorChartRepository: "oci://registry.example.com/wandb/charts/operator",
+		WSMVersion:              "v2.21.3",
+		ObjectStoreWriteProbe:   true,
+	})
+	if len(runs) != 1 || runs[0].Result.Outcome != operatorPreflight.OutcomePass {
+		t.Fatalf("runs = %+v, want one passing result", runs)
+	}
+}
+
 func TestRequiringConfirmation(t *testing.T) {
 	var ran []string
 	create := fakeCheck("createsPods", operatorPreflight.TypeConnection, &ran, operatorPreflight.ReqReadWrite, operatorPreflight.ReqResourceCreate)

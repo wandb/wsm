@@ -64,14 +64,22 @@ type ExecOptions struct {
 	// plan has a cluster check to run.
 	Mapper meta.RESTMapper
 	// OperatorVersion is compared against the server manifest's
-	// requiredOperatorVersion; empty skips the comparison.
+	// requiredOperatorVersion and against OperatorChartVersion.
 	OperatorVersion string
+	// OperatorChartVersion is the Helm chart release whose OCI tag is checked.
+	OperatorChartVersion string
+	// OperatorChartRepository overrides the chart OCI repository. Empty lets the
+	// operator check derive a mirror from spec.global.imageRegistry or use public W&B.
+	OperatorChartRepository string
+	// WSMVersion is compared with the selected operator chart. The CLI supplies
+	// its build-stamped version automatically.
+	WSMVersion string
 	// RegistryAuth pulls the server manifest from a private registry; nil pulls
 	// anonymously.
 	RegistryAuth *manifest.RegistryAuth
-	// OptionalComponents contains the effective Helm values for optional bundled
-	// operators. Nil makes the operator's consistency check report skipped.
-	OptionalComponents *preflight.OptionalComponentConfig
+	// ObjectStoreWriteProbe opts external object-store checks into a temporary
+	// write/read/delete cycle. False keeps them read-only.
+	ObjectStoreWriteProbe bool
 	// Client reads cluster objects for TypeCluster checks and creates probe pods.
 	// Set it to pin the run to one cluster; nil builds one from wsm's kubectl
 	// config, i.e. whatever context wsm currently targets.
@@ -148,11 +156,18 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		resolve = SecretResolver(cr.GetNamespace())
 	}
 	env := preflight.Env{
-		Resolve:            resolve,
-		Mapper:             opts.Mapper,
-		OperatorVersion:    opts.OperatorVersion,
-		RegistryAuth:       opts.RegistryAuth,
-		OptionalComponents: opts.OptionalComponents,
+		Resolve:                 resolve,
+		Mapper:                  opts.Mapper,
+		OperatorVersion:         opts.OperatorVersion,
+		OperatorChartVersion:    opts.OperatorChartVersion,
+		OperatorChartRepository: opts.OperatorChartRepository,
+		WSMVersion:              opts.WSMVersion,
+		RegistryAuth:            opts.RegistryAuth,
+		ObjectStoreWriteProbe:   opts.ObjectStoreWriteProbe,
+	}
+	var crSpec v2.WeightsAndBiasesSpec
+	if rawSpec, ok := cr.Object["spec"]; ok && decodeInto(rawSpec, &crSpec) == nil {
+		env.Wandb = &crSpec.Wandb
 	}
 	switch {
 	case opts.Client != nil:

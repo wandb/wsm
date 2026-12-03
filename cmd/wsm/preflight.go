@@ -28,6 +28,9 @@ func PreflightCmd() *cobra.Command {
 		namespace       string
 		offline         bool
 		operatorVersion string
+		mocoEnabled     bool
+		redisEnabled    bool
+		seaweedEnabled  bool
 	)
 
 	cmd := &cobra.Command{
@@ -41,7 +44,7 @@ func PreflightCmd() *cobra.Command {
 		  (static, cluster, connection) and the access they need before any of them runs.
 
 		  Checks that create resources (resourceCreate) ask for confirmation first; declining
-		  exits without running any check. With --offline the cluster is never contacted:
+		  skips those checks and continues with the others. With --offline the cluster is never contacted:
 		  cluster checks are skipped and Secret-backed values aren't read (checks that need
 		  them report SKIPPED). Static checks and connection checks to external services and
 		  the manifest registry still run from this machine.
@@ -76,6 +79,11 @@ func PreflightCmd() *cobra.Command {
 				Offline:         offline,
 				OperatorVersion: operatorVersion,
 				RegistryAuth:    preflight.DockerRegistryAuth(),
+				OptionalComponents: &operatorPreflight.OptionalComponentConfig{
+					MOCOEnabled:              mocoEnabled,
+					RedisOperatorEnabled:     redisEnabled,
+					SeaweedFSOperatorEnabled: seaweedEnabled,
+				},
 			})
 			if err != nil {
 				return err
@@ -89,6 +97,9 @@ func PreflightCmd() *cobra.Command {
 	cmd.Flags().StringVar(&namespace, "wandb-namespace", "", "Namespace the CR will be deployed to; overrides metadata.namespace and is where referenced Secrets are read (default: the CR's metadata.namespace)")
 	cmd.Flags().BoolVar(&offline, "offline", false, "Don't contact the cluster: skip cluster checks and don't read Secrets; static and connection checks still run")
 	cmd.Flags().StringVar(&operatorVersion, "operator-version", "", "Operator version the CR will run under, checked against the server manifest's requiredOperatorVersion (default: not checked)")
+	cmd.Flags().BoolVar(&mocoEnabled, "moco-enabled", true, "Effective moco.enabled Helm value used by optional-component consistency checks")
+	cmd.Flags().BoolVar(&redisEnabled, "redis-operator-enabled", true, "Effective redis-operator.enabled Helm value used by optional-component consistency checks")
+	cmd.Flags().BoolVar(&seaweedEnabled, "seaweedfs-operator-enabled", true, "Effective seaweedfs-operator.enabled Helm value used by optional-component consistency checks")
 
 	return cmd
 }
@@ -163,4 +174,23 @@ func printPreflightResults(runs []preflight.CheckRun) {
 	if len(unverified) > 0 {
 		fmt.Printf("\nNot verified: credentials for %s. Run wsm from a host on the cluster network to verify them.\n", strings.Join(unverified, ", "))
 	}
+	fmt.Printf("\n%s\n", formatPreflightSummary(runs))
+}
+
+func formatPreflightSummary(runs []preflight.CheckRun) string {
+	var passed, failed, skipped, unknown int
+	for _, run := range runs {
+		switch run.Result.Outcome {
+		case operatorPreflight.OutcomePass:
+			passed++
+		case operatorPreflight.OutcomeFail:
+			failed++
+		case operatorPreflight.OutcomeSkipped:
+			skipped++
+		default:
+			unknown++
+		}
+	}
+
+	return fmt.Sprintf("Preflight summary: %d passed, %d failed, %d skipped, %d unknown", passed, failed, skipped, unknown)
 }

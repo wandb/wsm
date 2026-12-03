@@ -216,6 +216,35 @@ func TestExecuteChecksOfflineSkipsClusterChecks(t *testing.T) {
 	}
 }
 
+func TestExecuteChecksPassesOptionalComponentConfig(t *testing.T) {
+	components := &operatorPreflight.OptionalComponentConfig{
+		MOCOEnabled:              true,
+		RedisOperatorEnabled:     false,
+		SeaweedFSOperatorEnabled: true,
+	}
+	check := operatorPreflight.Check{
+		Name:         "componentConfig",
+		Type:         operatorPreflight.TypeStatic,
+		ResourceReqs: []operatorPreflight.ResourceReq{operatorPreflight.ReqReadOnly},
+		NewSpec:      func() any { return &map[string]any{} },
+		Run: func(_ context.Context, _ any, env operatorPreflight.Env) operatorPreflight.Result {
+			if env.OptionalComponents != components {
+				return operatorPreflight.Result{
+					Check: "componentConfig", Outcome: operatorPreflight.OutcomeFail,
+					Message: "optional component config was not passed through",
+				}
+			}
+			return operatorPreflight.Result{Check: "componentConfig", Outcome: operatorPreflight.OutcomePass}
+		},
+	}
+	plan := []PlannedRun{{Check: check, FieldPath: "spec", value: map[string]any{}}}
+	runs := ExecuteChecks(context.Background(), &unstructured.Unstructured{}, plan,
+		ExecOptions{OptionalComponents: components})
+	if len(runs) != 1 || runs[0].Result.Outcome != operatorPreflight.OutcomePass {
+		t.Fatalf("runs = %+v, want one passing result", runs)
+	}
+}
+
 func TestRequiringConfirmation(t *testing.T) {
 	var ran []string
 	create := fakeCheck("createsPods", operatorPreflight.TypeConnection, &ran, operatorPreflight.ReqReadWrite, operatorPreflight.ReqResourceCreate)

@@ -971,12 +971,11 @@ Each check has a **type** and the **access** it needs:
 
 | Type | What it touches |
   |------|-----------------|
-| `static` | Only the CR itself (no cluster, no network) |
+| `static` | Local configuration such as the CR and caller-provided chart values (no cluster or network) |
 | `cluster` | The Kubernetes API of `--context` |
 | `connection` | An external service the CR points to (database, cache, bucket) |
 
-Access is one or more of `readOnly`, `readWrite` and `resourceCreate`. Today the registry contains `externalMysqlCheck` (`spec.mysql.<instance>.externalMysql`, type `connection`, access `readOnly`). It connects and authenticates
-with the configured host, port, database, credentials and TLS settings.
+Access is one or more of `readOnly`, `readWrite` and `resourceCreate`. The checks are loaded from the operator dependency, so updating that dependency automatically makes newly registered checks available to WSM.
 
   ```bash
   wsm preflight <cr-file> [--context <kubeconfig-context>] [--wandb-namespace <ns>] [--offline]
@@ -986,18 +985,20 @@ with the configured host, port, database, credentials and TLS settings.
   |------|---------|-------------|
 | `--context` | current context | Kubeconfig context used to read Secret-backed values (`valueFrom.secretKeyRef`) |
 | `--wandb-namespace` | the CR's `metadata.namespace` | Namespace the CR will be deployed to; overrides `metadata.namespace` and is where referenced Secrets are read |
-| `--offline` | `false` | Only run `static` checks; `cluster` and `connection` checks are reported `SKIPPED` and neither the cluster nor external services are contacted. Secret-backed values are not read, so a static check that
-  needs one reports `UNKNOWN` |
+| `--offline` | `false` | Do not contact Kubernetes or read Secrets. Cluster checks are reported `SKIPPED`; static and connection checks using literal values still run from the local machine. |
+| `--moco-enabled` | `true` | Effective `moco.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
+| `--redis-operator-enabled` | `true` | Effective `redis-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
+| `--seaweedfs-operator-enabled` | `true` | Effective `seaweedfs-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
 
 #### What happens when you run it
 
-1. **Plan.** Before anything runs, `wsm` lists every check found as `<check> (<field path>) [type: <type>, access: <access>]`. With `--offline` the header notes that only static checks will run.
-2. **Confirmation.** If any check that will actually run needs `resourceCreate` access, `wsm` lists those checks once and asks `Run them?`. Declining aborts the whole run and no check is executed, including read-only ones. Checks
-   skipped by `--offline` or by the `skipPreflights` annotation never trigger the prompt.
+1. **Plan.** Before anything runs, `wsm` lists every check found as `<check> (<field path>) [type: <type>, access: <access>]`. With `--offline` the header notes that cluster checks will be skipped.
+2. **Confirmation.** If any check that will actually run needs `resourceCreate` access, `wsm` lists those checks once and asks `Run them?`. Declining skips those checks while the remaining checks continue. Checks skipped by
+   `--offline` or by the `skipPreflights` annotation never trigger the prompt.
 3. **Results.** Each result prints as `[OUTCOME] <check> (<field path>): <message>`, where the outcome is `PASS`, `FAIL`, `UNKNOWN` (inconclusive, e.g. a referenced Secret can't be read) or `SKIPPED`. The command exits non-zero if
    any check fails **or** is unknown.
 
-With today's registry, `--offline` runs no checks: `externalMysqlCheck` is a `connection` check, so it is reported `SKIPPED`. `--offline` is still useful for seeing which checks a CR triggers without reaching the cluster.
+Use `--offline` to exercise local selection and validation checks without reaching Kubernetes. Connection checks using literal endpoints can still contact those endpoints; list them in the `skipPreflights` annotation when a fully local run is required.
 
 To skip checks, list their names (comma-separated) in the CR's `skipPreflights` annotation:
 

@@ -500,8 +500,8 @@ github.com/vbauerster/cupwriter v0.0.5 h1:pxlPgxPLIebXh8lJPOZmn2TmjPE8+PqJIFkKkr
 github.com/vbauerster/cupwriter v0.0.5/go.mod h1:ptJDgOtLtGZp1gLzycD0TFnZztDhrQdsikG6EAA4xYQ=
 github.com/vbauerster/mpb/v8 v8.16.2 h1:+UH2Nhn6asKkdX58hSgN+5Jqg/JcFSqCcU+8z0IiYYo=
 github.com/vbauerster/mpb/v8 v8.16.2/go.mod h1:PFkxR+jl7Eew9ukpdUcodHBGq9ow74b6cXI7xL0t3mA=
-github.com/wandb/operator v1.22.1-0.20261119223046-a374001c5500 h1:ZX2uzMD+sALpts/1c98zRKR/S/SBoWWKtPlqq2Mt4gg=
-github.com/wandb/operator v1.22.1-0.20261119223046-a374001c5500/go.mod h1:Ccym8I9UsPk0C6fFLq2WtLVQdVbXs5LoZa9rSWrPpKg=
+github.com/wandb/operator v1.22.1-0.20261203172933-ca27131059fd h1:ppAJo/Gob7l0+CLmmNcfsMLLdR3ozHMGyJwMOTUfGgc=
+github.com/wandb/operator v1.22.1-0.20261203172933-ca27131059fd/go.mod h1:bX31FeAdCUv28Pv8yresD6sY3icfIW39AhZZURO+w/o=
 github.com/x448/float16 v0.8.4 h1:qLwI1I70+NjRFUR3zs1JPUCgaCXSh3SW62uAKT1mSBM=
 github.com/x448/float16 v0.8.4/go.mod h1:14CWIYCyZA/cWjXOioeEpHeN/83MdbZDRQHoFcYsOfg=
 github.com/xlab/treeprint v1.2.0 h1:HzHnuAF1plUN2zGlAFHbSQP2qJ0ZAD3XF5XD7OesXRQ=

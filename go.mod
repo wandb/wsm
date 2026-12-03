@@ -28,7 +28,7 @@ require (
 	k8s.io/streaming v0.37.3
 	knative.dev/pkg v0.0.0-20261102011501-7b6dcbbe4ea4
 	oras.land/oras-go/v2 v2.7.0
-	sigs.k8s.io/controller-runtime v0.25.2
+	sigs.k8s.io/controller-runtime v0.25.3
 	sigs.k8s.io/kind v0.33.0
 	sigs.k8s.io/yaml v1.6.0
 )

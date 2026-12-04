@@ -250,6 +250,12 @@ func TestExecuteChecksLimitsClientToResourceCreatePlans(t *testing.T) {
 					if env.Namespace != "wandb" {
 						t.Errorf("namespace = %q, want wandb", env.Namespace)
 					}
+					if env.CRName != "example" {
+						t.Errorf("CR name = %q, want example", env.CRName)
+					}
+					if env.FieldPath != "spec" {
+						t.Errorf("field path = %q, want spec", env.FieldPath)
+					}
 					return operatorPreflight.Result{Check: "namespacedReadCheck", Outcome: operatorPreflight.OutcomePass}
 				},
 			}
@@ -258,7 +264,7 @@ func TestExecuteChecksLimitsClientToResourceCreatePlans(t *testing.T) {
 				annotations[operatorPreflight.SkipPreflightsAnnotation] = check.Name
 			}
 			cr := &unstructured.Unstructured{Object: map[string]any{
-				"metadata": map[string]any{"namespace": "wandb", "annotations": annotations},
+				"metadata": map[string]any{"name": "example", "namespace": "wandb", "annotations": annotations},
 				"spec":     map[string]any{},
 			}}
 

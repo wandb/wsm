@@ -159,6 +159,8 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		Mapper:          opts.Mapper,
 		OperatorVersion: opts.OperatorVersion,
 		RegistryAuth:    opts.RegistryAuth,
+		CRName:          cr.GetName(),
+		Namespace:       cr.GetNamespace(),
 	}
 	switch {
 	case opts.Client != nil:
@@ -188,8 +190,6 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 			}
 		}
 	}
-	env.Namespace = cr.GetNamespace()
-
 	runs := make([]CheckRun, 0, len(plan))
 	for _, p := range plan {
 		name := p.Check.Name
@@ -204,7 +204,9 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		case decodeInto(p.value, spec) != nil:
 			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeUnknown, Message: fmt.Sprintf("cannot decode %s", p.FieldPath)}
 		default:
-			run.Result = p.Check.Run(ctx, spec, env)
+			runEnv := env
+			runEnv.FieldPath = p.FieldPath
+			run.Result = p.Check.Run(ctx, spec, runEnv)
 		}
 		runs = append(runs, run)
 		prev, seen := passed[name]

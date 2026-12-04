@@ -131,11 +131,21 @@ func plansClusterCheck(plan []PlannedRun, opts ExecOptions) bool {
 	return false
 }
 
+func plansResourceCreateCheck(plan []PlannedRun, opts ExecOptions, skip map[string]bool) bool {
+	for _, p := range plan {
+		if !skip[p.Check.Name] && willRun(p.Check, opts) && p.Check.Requires(preflight.ReqResourceCreate) {
+			return true
+		}
+	}
+	return false
+}
+
 // ExecuteChecks runs a plan from PlanChecks. Confirmation is the caller's job:
 // ExecuteChecks runs every check opts allows.
 func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []PlannedRun, opts ExecOptions) []CheckRun {
 	plan = orderByDependsOn(plan)
 	passed := map[string]bool{}
+	skip := skipList(cr)
 	resolve := opts.Resolve
 	switch {
 	case resolve != nil:
@@ -153,9 +163,10 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 	switch {
 	case opts.Client != nil:
 		env.Reader = opts.Client
-		// Only reachable for resourceCreate checks the caller kept in the plan,
-		// i.e. ones the user confirmed.
-		env.Client = opts.Client
+		if plansResourceCreateCheck(plan, opts, skip) {
+			// ExecuteChecks assumes the caller confirmed every resourceCreate check left in the plan.
+			env.Client = opts.Client
+		}
 		if env.Mapper == nil {
 			env.Mapper = opts.Client.RESTMapper()
 		}
@@ -170,13 +181,14 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		if cfg, err := kubectl.GetConfig(); err == nil {
 			if c, err := client.New(cfg, client.Options{}); err == nil {
 				env.Reader = c
-				// Safe to hand out: runPreflight already got confirmation for resourceCreate checks.
-				env.Client = c
+				if plansResourceCreateCheck(plan, opts, skip) {
+					// Safe to hand out: runPreflight already got confirmation for resourceCreate checks.
+					env.Client = c
+				}
 			}
 		}
 	}
 	env.Namespace = cr.GetNamespace()
-	skip := skipList(cr)
 
 	runs := make([]CheckRun, 0, len(plan))
 	for _, p := range plan {

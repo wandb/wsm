@@ -10,6 +10,7 @@ import (
 	operatorPreflight "github.com/wandb/operator/pkg/preflight"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func TestReadCR(t *testing.T) {
@@ -213,6 +214,71 @@ func TestExecuteChecksOfflineSkipsClusterChecks(t *testing.T) {
 		if r.Result.Outcome != want[i] {
 			t.Errorf("%s outcome = %q, want %q", r.Result.Check, r.Result.Outcome, want[i])
 		}
+	}
+}
+
+func TestExecuteChecksLimitsClientToResourceCreatePlans(t *testing.T) {
+	tests := []struct {
+		name       string
+		reqs       []operatorPreflight.ResourceReq
+		skip       bool
+		wantClient bool
+	}{
+		{name: "read-only plan", reqs: []operatorPreflight.ResourceReq{operatorPreflight.ReqReadOnly}},
+		{name: "resource creation plan", reqs: []operatorPreflight.ResourceReq{operatorPreflight.ReqResourceCreate}, wantClient: true},
+		{name: "skipped resource creation plan", reqs: []operatorPreflight.ResourceReq{operatorPreflight.ReqResourceCreate}, skip: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clusterClient := fake.NewClientBuilder().Build()
+			checked := false
+			check := operatorPreflight.Check{
+				Name:         "namespacedReadCheck",
+				CRField:      "spec",
+				Type:         operatorPreflight.TypeCluster,
+				ResourceReqs: tt.reqs,
+				NewSpec:      func() any { return &map[string]any{} },
+				Run: func(_ context.Context, _ any, env operatorPreflight.Env) operatorPreflight.Result {
+					checked = true
+					if env.Reader == nil {
+						t.Error("cluster reader is nil")
+					}
+					if (env.Client != nil) != tt.wantClient {
+						t.Errorf("cluster client present = %v, want %v", env.Client != nil, tt.wantClient)
+					}
+					if env.Namespace != "wandb" {
+						t.Errorf("namespace = %q, want wandb", env.Namespace)
+					}
+					return operatorPreflight.Result{Check: "namespacedReadCheck", Outcome: operatorPreflight.OutcomePass}
+				},
+			}
+			annotations := map[string]any{}
+			if tt.skip {
+				annotations[operatorPreflight.SkipPreflightsAnnotation] = check.Name
+			}
+			cr := &unstructured.Unstructured{Object: map[string]any{
+				"metadata": map[string]any{"namespace": "wandb", "annotations": annotations},
+				"spec":     map[string]any{},
+			}}
+
+			runs := ExecuteChecks(context.Background(), cr, []PlannedRun{{
+				Check: check, FieldPath: "spec", value: map[string]any{},
+			}}, ExecOptions{Client: clusterClient})
+			if tt.skip {
+				if plansResourceCreateCheck([]PlannedRun{{Check: check}}, ExecOptions{}, skipList(cr)) {
+					t.Error("skipped resource-creation check exposed a write client")
+				}
+				if checked {
+					t.Fatal("skipped check ran")
+				}
+				if len(runs) != 1 || runs[0].Result.Outcome != operatorPreflight.OutcomeSkipped {
+					t.Fatalf("runs = %+v, want one skipped result", runs)
+				}
+			} else if !checked {
+				t.Fatal("check did not run")
+			}
+		})
 	}
 }
 

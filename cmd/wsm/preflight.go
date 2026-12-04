@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
+	operatorPreflight "github.com/wandb/operator/pkg/preflight"
 	"github.com/wandb/wsm/pkg/kubectl"
 	"github.com/wandb/wsm/pkg/preflight"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 func init() {
@@ -20,26 +24,37 @@ func init() {
 // checks land on `go get`.
 func PreflightCmd() *cobra.Command {
 	var (
-		kubeContext string
-		namespace   string
+		kubeContext     string
+		namespace       string
+		offline         bool
+		operatorVersion string
+		verbose         bool
 	)
 
 	cmd := &cobra.Command{
 		Use:   "preflight <cr-file>",
 		Short: "Run the operator's preflight checks against a v2 WeightsAndBiases CR file",
 		Args:  cobra.ExactArgs(1),
-		// Hidden until the operator ships pkg/preflight; until then every run fails.
-		Hidden: !preflight.Available,
 		Long: `Run the operator's preflight checks client-side against a v2 WeightsAndBiases CR file.
-		
+
 		  Checks are selected from the operator's preflight registry: each registered CR field
-		  present in the file triggers its check. A CR with no matching field reports
-		  "No preflight checks apply".
-		
+		  present in the file triggers its check. By default, output contains only each check's
+		  outcome and name, followed by a summary. Use --verbose to print actionable warnings,
+		  notices, and failure explanations after the summary.
+
+		  Checks that create resources (resourceCreate) ask for confirmation first; declining
+		  skips those checks and continues with the others. With --offline the cluster is never contacted:
+		  cluster checks are skipped and Secret-backed values aren't read (checks that need
+		  them report SKIPPED). Static checks and connection checks to external services and
+		  the manifest registry still run from this machine.
+
+		  The server manifest is pulled with your Docker credentials (docker login). Pass
+		  --operator-version to also check the manifest's required operator version.
+
 		  Checks run from the machine running wsm, not from inside the cluster. An endpoint
 		  reachable only from the cluster network (e.g. *.svc, private VPC hosts) may FAIL here
 		  even though W&B pods can reach it.
-		
+
 		  Exits non-zero if any check fails or is inconclusive (unknown). Skip checks with the
 		  skipPreflights annotation (comma-separated check names).`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -59,28 +74,146 @@ func PreflightCmd() *cobra.Command {
 			if namespace != "" {
 				cr.SetNamespace(namespace)
 			}
-			runs := preflight.RunChecks(cmd.Context(), cr, nil)
-			printPreflightResults(runs)
-			return preflight.Err(runs)
+			runs, err := runPreflight(cmd.Context(), cr, preflight.ExecOptions{
+				Offline:         offline,
+				OperatorVersion: operatorVersion,
+				RegistryAuth:    preflight.DockerRegistryAuth(),
+			})
+			if err != nil {
+				return err
+			}
+			printPreflightResults(runs, verbose)
+			if err := preflight.Err(runs); err != nil {
+				// The result lines and summary already communicate the failure. Avoid
+				// Cobra appending a second, field-path-heavy error line.
+				cmd.SilenceErrors = true
+				return err
+			}
+			return nil
 		},
 	}
 
 	cmd.Flags().StringVar(&kubeContext, "context", "", "Kubeconfig context used to resolve Secret-backed values (valueFrom.secretKeyRef)")
 	cmd.Flags().StringVar(&namespace, "wandb-namespace", "", "Namespace the CR will be deployed to; overrides metadata.namespace and is where referenced Secrets are read (default: the CR's metadata.namespace)")
+	cmd.Flags().BoolVar(&offline, "offline", false, "Don't contact the cluster: skip cluster checks and don't read Secrets; static and connection checks still run")
+	cmd.Flags().StringVar(&operatorVersion, "operator-version", "", "Operator version the CR will run under, checked against the server manifest's requiredOperatorVersion (default: not checked)")
+	cmd.Flags().BoolVar(&verbose, "verbose", false, "Print actionable warnings, notices, and failure explanations after the summary")
 
 	return cmd
 }
 
-func printPreflightResults(runs []preflight.CheckRun) {
-	if len(runs) == 0 {
-		fmt.Println("No preflight checks apply to this CR.")
-		return
-	}
-	for _, r := range runs {
-		line := fmt.Sprintf("[%s] %s (%s)", strings.ToUpper(string(r.Result.Outcome)), r.Result.Check, r.FieldPath)
-		if r.Result.Message != "" {
-			line += ": " + r.Result.Message
+// runPreflight asks once for all checks that create resources. Declining skips
+// only those checks; every other check still runs.
+func runPreflight(ctx context.Context, cr *unstructured.Unstructured, opts preflight.ExecOptions) ([]preflight.CheckRun, error) {
+	plan := preflight.PlanChecks(cr)
+
+	if needs := preflight.RequiringConfirmation(cr, plan, opts); len(needs) > 0 {
+		fmt.Println("These checks create resources in the cluster:")
+		for _, c := range needs {
+			fmt.Printf("  %s (%s)\n", c.Name, joinResourceReqs(c.ResourceReqs))
 		}
-		fmt.Println(line)
+		if !confirmOnStdin("Run them? (If no, these will be skipped and all other checks will still run)") {
+			declined := make(map[string]bool, len(needs))
+			for _, c := range needs {
+				declined[c.Name] = true
+			}
+			plan = slices.DeleteFunc(plan, func(p preflight.PlannedRun) bool {
+				return declined[p.Check.Name]
+			})
+		}
+		fmt.Println()
 	}
+
+	return preflight.ExecuteChecks(ctx, cr, plan, opts), nil
+}
+
+func joinResourceReqs(reqs []operatorPreflight.ResourceReq) string {
+	parts := make([]string, len(reqs))
+	for i, r := range reqs {
+		parts[i] = string(r)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func printPreflightResults(runs []preflight.CheckRun, verbose bool) {
+	fmt.Print(formatPreflightResults(runs, verbose))
+}
+
+func formatPreflightResults(runs []preflight.CheckRun, verbose bool) string {
+	var output strings.Builder
+	for _, run := range runs {
+		fmt.Fprintf(&output, "[%s] %s\n",
+			strings.ToUpper(string(run.Result.Outcome)), run.Result.Check)
+	}
+
+	if len(runs) > 0 {
+		output.WriteByte('\n')
+	}
+	output.WriteString(formatPreflightSummary(runs))
+	output.WriteByte('\n')
+
+	if verbose {
+		for _, detail := range verbosePreflightDetails(runs) {
+			output.WriteString(detail)
+			output.WriteByte('\n')
+		}
+	}
+	return output.String()
+}
+
+func formatPreflightSummary(runs []preflight.CheckRun) string {
+	var passed, skipped, failed int
+	for _, run := range runs {
+		switch run.Result.Outcome {
+		case operatorPreflight.OutcomePass:
+			passed++
+		case operatorPreflight.OutcomeSkipped:
+			skipped++
+		default:
+			// FAIL and UNKNOWN both make the command exit non-zero, so the
+			// user-facing summary counts both as failed checks.
+			failed++
+		}
+	}
+	return fmt.Sprintf("Preflight summary: %d passed, %d skipped, %d failed", passed, skipped, failed)
+}
+
+func verbosePreflightDetails(runs []preflight.CheckRun) []string {
+	var details []string
+	for _, run := range runs {
+		switch run.Result.Outcome {
+		case operatorPreflight.OutcomeFail, operatorPreflight.OutcomeUnknown:
+			if message := strings.TrimSpace(run.Result.Message); message != "" {
+				details = append(details, fmt.Sprintf("failure: %s (%s): %s",
+					run.Result.Check, run.FieldPath, message))
+			}
+		default:
+			if message := actionablePreflightMessage(run.Result.Message); message != "" {
+				details = append(details, message)
+			}
+		}
+
+		if run.Result.CoveredBy != "" {
+			details = append(details, fmt.Sprintf(
+				"notice: %s (%s): %s; covered by %s",
+				run.Result.Check, run.FieldPath,
+				strings.TrimSpace(run.Result.Message), run.Result.CoveredBy,
+			))
+		}
+	}
+	return details
+}
+
+func actionablePreflightMessage(message string) string {
+	lower := strings.ToLower(message)
+	start := -1
+	for _, marker := range []string{"warning:", "notice:"} {
+		if i := strings.Index(lower, marker); i >= 0 && (start == -1 || i < start) {
+			start = i
+		}
+	}
+	if start == -1 {
+		return ""
+	}
+	return strings.TrimSpace(message[start:])
 }

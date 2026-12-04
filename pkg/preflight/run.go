@@ -63,6 +63,9 @@ type ExecOptions struct {
 	// Mapper answers TypeCluster checks. Nil uses wsm's kubectl discovery when the
 	// plan has a cluster check to run.
 	Mapper meta.RESTMapper
+	// Discovery reads the Kubernetes server version and served API resources.
+	// Nil uses the selected kubeconfig context when a cluster check will run.
+	Discovery preflight.KubernetesDiscovery
 	// OperatorVersion is compared against the server manifest's
 	// requiredOperatorVersion; empty skips the comparison.
 	OperatorVersion string
@@ -147,6 +150,7 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 	env := preflight.Env{
 		Resolve:         resolve,
 		Mapper:          opts.Mapper,
+		Discovery:       opts.Discovery,
 		OperatorVersion: opts.OperatorVersion,
 		RegistryAuth:    opts.RegistryAuth,
 	}
@@ -166,12 +170,11 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 				env.Mapper = m
 			}
 		}
-		// Left nil on error: checks that read objects then report skipped instead of aborting the run.
-		if cfg, err := kubectl.GetConfig(); err == nil {
-			if c, err := client.New(cfg, client.Options{}); err == nil {
-				env.Reader = c
-				// Safe to hand out: runPreflight already got confirmation for resourceCreate checks.
-				env.Client = c
+		// Left nil on error: discovery-based checks then report unknown with an
+		// actionable message instead of aborting the whole preflight run.
+		if env.Discovery == nil {
+			if _, clientset, err := kubectl.GetClientset(); err == nil {
+				env.Discovery = clientset.Discovery()
 			}
 		}
 		// Left nil on error: checks that read objects then report skipped instead of aborting the run.
@@ -182,86 +185,6 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 				env.Client = c
 			}
 		}
-		seen[p.Check.Name] = true
-		out = append(out, p.Check)
-	}
-	return out
-}
-
-func willRun(c operatorPreflight.Check, opts ExecOptions) bool {
-	return !opts.Offline || c.Type != operatorPreflight.TypeCluster
-}
-
-// plansClusterCheck avoids discovery (and a cluster connection) when no cluster
-// check will run.
-func plansClusterCheck(plan []PlannedRun, opts ExecOptions) bool {
-	for _, p := range plan {
-		if p.Check.Type == operatorPreflight.TypeCluster && willRun(p.Check, opts) {
-			return true
-		}
-	}
-	return false
-}
-
-// ExecuteChecks runs a plan from PlanChecks. Confirmation is the caller's job:
-// ExecuteChecks runs every check opts allows.
-func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []PlannedRun, opts ExecOptions) []CheckRun {
-	resolve := opts.Resolve
-	switch {
-	case resolve != nil:
-	case opts.Offline:
-		resolve = offlineResolver
-	default:
-		resolve = SecretResolver(cr.GetNamespace())
-	}
-	env := operatorPreflight.Env{
-		Resolve:         resolve,
-		Mapper:          opts.Mapper,
-		OperatorVersion: opts.OperatorVersion,
-		RegistryAuth:    opts.RegistryAuth,
-	}
-	if env.Mapper == nil && plansClusterCheck(plan, opts) {
-		// Left nil on error: cluster checks then report unknown instead of aborting the run.
-		if m, err := kubectl.RefreshRESTMapper(); err == nil {
-			env.Mapper = m
-		}
-	}
-	skip := skipList(cr)
-
-	runs := make([]CheckRun, 0, len(plan))
-	for _, p := range plan {
-		name := p.Check.Name
-		run := CheckRun{FieldPath: p.FieldPath}
-		switch spec := p.Check.NewSpec(); {
-		case skip[name]:
-			run.Result = operatorPreflight.Result{Check: name, Outcome: operatorPreflight.OutcomeSkipped}
-		case !willRun(p.Check, opts):
-			run.Result = operatorPreflight.Result{Check: name, Outcome: operatorPreflight.OutcomeSkipped, Message: fmt.Sprintf("%s check not run offline", p.Check.Type)}
-		case decodeInto(p.value, spec) != nil:
-			run.Result = operatorPreflight.Result{Check: name, Outcome: operatorPreflight.OutcomeUnknown, Message: fmt.Sprintf("cannot decode %s", p.FieldPath)}
-		default:
-			run.Result = p.Check.Run(ctx, spec, env)
-		}
-		runs = append(runs, run)
-	}
-	env.Namespace = cr.GetNamespace()
-	skip := skipList(cr)
-
-	runs := make([]CheckRun, 0, len(plan))
-	for _, p := range plan {
-		name := p.Check.Name
-		run := CheckRun{FieldPath: p.FieldPath}
-		switch spec := p.Check.NewSpec(); {
-		case skip[name]:
-			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeSkipped}
-		case !willRun(p.Check, opts):
-			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeSkipped, Message: fmt.Sprintf("%s check not run offline", p.Check.Type)}
-		case decodeInto(p.value, spec) != nil:
-			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeUnknown, Message: fmt.Sprintf("cannot decode %s", p.FieldPath)}
-		default:
-			run.Result = p.Check.Run(ctx, spec, env)
-		}
-		runs = append(runs, run)
 	}
 	env.Namespace = cr.GetNamespace()
 	skip := skipList(cr)

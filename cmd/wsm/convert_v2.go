@@ -88,7 +88,7 @@ what the in-cluster webhook would emit after upgrade.`,
 			if err != nil {
 				return err
 			}
-			printPreflightResults(runs)
+			printPreflightResults(runs, false)
 			return preflight.Err(runs)
 		},
 	}

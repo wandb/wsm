@@ -171,9 +171,21 @@ func LoadImageToCluster(ctx context.Context, imageName, clusterName string) erro
 	return nil
 }
 
+// ingressListenAddress is the host address the ingress NodePorts are published on.
+// It is IPv4 loopback rather than kind's 0.0.0.0 default because browsers resolve
+// localhost to ::1 first: with a 0.0.0.0 binding some Docker runtimes (seen on
+// OrbStack 2.2.5) still accept on ::1 but can't forward it, so the connection opens
+// and returns nothing (ERR_EMPTY_RESPONSE) and the browser never retries IPv4.
+// Binding 127.0.0.1 makes ::1 refuse instead, so the browser falls back to IPv4.
+// Publishing "::" is not an alternative: Docker then forwards to the node's IPv6
+// address, where the IPv4-only NodePort isn't listening. It also keeps the
+// ingress off the LAN, matching how kind binds the API server port.
+const ingressListenAddress = "127.0.0.1"
+
 // generateClusterConfig creates a Kind cluster configuration with specified worker nodes.
 // The control-plane node is always configured with:
-//   - extraPortMappings: host:httpPort → container:httpPort, host:httpsPort → container:httpsPort
+//   - extraPortMappings: host:httpPort → container:31437, host:httpsPort → container:30478,
+//     bound to IPv4 loopback (see ingressListenAddress)
 //   - ingress-ready node label so nginx-ingress can bind to those ports
 //
 // When insecureRegistryHost is non-empty, containerd is patched so kubelet pulls
@@ -188,8 +200,8 @@ func generateClusterConfig(workers int, httpPort int32, httpsPort int32, nodeIma
 		Role:  config.ControlPlaneRole,
 		Image: nodeImage,
 		ExtraPortMappings: []config.PortMapping{
-			{ContainerPort: 31437, HostPort: httpPort, Protocol: config.PortMappingProtocolTCP},
-			{ContainerPort: 30478, HostPort: httpsPort, Protocol: config.PortMappingProtocolTCP},
+			{ContainerPort: 31437, HostPort: httpPort, ListenAddress: ingressListenAddress, Protocol: config.PortMappingProtocolTCP},
+			{ContainerPort: 30478, HostPort: httpsPort, ListenAddress: ingressListenAddress, Protocol: config.PortMappingProtocolTCP},
 		},
 		KubeadmConfigPatches: []string{`kind: InitConfiguration
 nodeRegistration:

@@ -24,14 +24,12 @@ func init() {
 // checks land on `go get`.
 func PreflightCmd() *cobra.Command {
 	var (
-		kubeContext     string
-		namespace       string
-		offline         bool
-		operatorVersion string
-		mocoEnabled     bool
-		redisEnabled    bool
-		seaweedEnabled  bool
-		verbose         bool
+		kubeContext        string
+		namespace          string
+		offline            bool
+		operatorVersion    string
+		optionalComponents optionalComponentFlags
+		verbose            bool
 	)
 
 	cmd := &cobra.Command{
@@ -78,14 +76,10 @@ func PreflightCmd() *cobra.Command {
 				cr.SetNamespace(namespace)
 			}
 			runs, err := runPreflight(cmd.Context(), cr, preflight.ExecOptions{
-				Offline:         offline,
-				OperatorVersion: operatorVersion,
-				RegistryAuth:    preflight.DockerRegistryAuth(),
-				OptionalComponents: &operatorPreflight.OptionalComponentConfig{
-					MOCOEnabled:              mocoEnabled,
-					RedisOperatorEnabled:     redisEnabled,
-					SeaweedFSOperatorEnabled: seaweedEnabled,
-				},
+				Offline:            offline,
+				OperatorVersion:    operatorVersion,
+				RegistryAuth:       preflight.DockerRegistryAuth(),
+				OptionalComponents: optionalComponents.config(),
 			})
 			if err != nil {
 				return err
@@ -105,12 +99,33 @@ func PreflightCmd() *cobra.Command {
 	cmd.Flags().StringVar(&namespace, "wandb-namespace", "", "Namespace the CR will be deployed to; overrides metadata.namespace and is where referenced Secrets are read (default: the CR's metadata.namespace)")
 	cmd.Flags().BoolVar(&offline, "offline", false, "Don't contact the cluster: skip cluster checks and don't read Secrets; static and connection checks still run")
 	cmd.Flags().StringVar(&operatorVersion, "operator-version", "", "Operator version the CR will run under, checked against the server manifest's requiredOperatorVersion (default: not checked)")
-	cmd.Flags().BoolVar(&mocoEnabled, "moco-enabled", true, "Effective moco.enabled Helm value used by optional-component consistency checks")
-	cmd.Flags().BoolVar(&redisEnabled, "redis-operator-enabled", true, "Effective redis-operator.enabled Helm value used by optional-component consistency checks")
-	cmd.Flags().BoolVar(&seaweedEnabled, "seaweedfs-operator-enabled", true, "Effective seaweedfs-operator.enabled Helm value used by optional-component consistency checks")
+	optionalComponents.addFlags(cmd)
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Print actionable warnings, notices, and failure explanations after the summary")
 
 	return cmd
+}
+
+// optionalComponentFlags captures the effective Helm settings needed by
+// optionalComponentConsistencyCheck. Both preflight entry points use the same
+// flag definitions so standalone and conversion checks evaluate the same input.
+type optionalComponentFlags struct {
+	mocoEnabled    bool
+	redisEnabled   bool
+	seaweedEnabled bool
+}
+
+func (f *optionalComponentFlags) addFlags(cmd *cobra.Command) {
+	cmd.Flags().BoolVar(&f.mocoEnabled, "moco-enabled", true, "Effective moco.enabled Helm value used by optional-component consistency checks")
+	cmd.Flags().BoolVar(&f.redisEnabled, "redis-operator-enabled", true, "Effective redis-operator.enabled Helm value used by optional-component consistency checks")
+	cmd.Flags().BoolVar(&f.seaweedEnabled, "seaweedfs-operator-enabled", true, "Effective seaweedfs-operator.enabled Helm value used by optional-component consistency checks")
+}
+
+func (f optionalComponentFlags) config() *operatorPreflight.OptionalComponentConfig {
+	return &operatorPreflight.OptionalComponentConfig{
+		MOCOEnabled:              f.mocoEnabled,
+		RedisOperatorEnabled:     f.redisEnabled,
+		SeaweedFSOperatorEnabled: f.seaweedEnabled,
+	}
 }
 
 // runPreflight asks once for all checks that create resources. Declining skips
@@ -226,24 +241,5 @@ func actionablePreflightMessage(message string) string {
 	if start == -1 {
 		return ""
 	}
-	fmt.Printf("\n%s\n", formatPreflightSummary(runs))
-}
-
-func formatPreflightSummary(runs []preflight.CheckRun) string {
-	var passed, failed, skipped, unknown int
-	for _, run := range runs {
-		switch run.Result.Outcome {
-		case operatorPreflight.OutcomePass:
-			passed++
-		case operatorPreflight.OutcomeFail:
-			failed++
-		case operatorPreflight.OutcomeSkipped:
-			skipped++
-		default:
-			unknown++
-		}
-	}
-
-	return fmt.Sprintf("Preflight summary: %d passed, %d failed, %d skipped, %d unknown", passed, failed, skipped, unknown)
 	return strings.TrimSpace(message[start:])
 }

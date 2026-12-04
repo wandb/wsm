@@ -196,7 +196,11 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		case decodeInto(p.value, spec) != nil:
 			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeUnknown, Message: fmt.Sprintf("cannot decode %s", p.FieldPath)}
 		default:
-			run.Result = p.Check.Run(ctx, spec, env)
+			if result, invalid := missingDefaultBackendResult(name, spec); invalid {
+				run.Result = result
+			} else {
+				run.Result = p.Check.Run(ctx, spec, env)
+			}
 		}
 		runs = append(runs, run)
 		prev, seen := passed[name]
@@ -204,6 +208,47 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 	}
 	collapse(runs)
 	return runs
+}
+
+// missingDefaultBackendResult mirrors the v2 admission invariant for named
+// infrastructure maps. The operator selection checks classify each configured
+// instance, but older operator revisions do not reject a populated map that
+// lacks the reserved default instance. Keeping the guard on those same checks
+// makes client-side preflight agree with admission.
+func missingDefaultBackendResult(checkName string, spec any) (preflight.Result, bool) {
+	wandbSpec, ok := spec.(*v2.WeightsAndBiasesSpec)
+	if !ok || wandbSpec == nil {
+		return preflight.Result{}, false
+	}
+
+	var service string
+	var populated, hasDefault bool
+	switch checkName {
+	case preflight.MysqlBackendSelectionCheck:
+		service = "mysql"
+		populated = len(wandbSpec.MySQL) > 0
+		_, hasDefault = wandbSpec.MySQL[v2.DefaultInstanceName]
+	case preflight.RedisBackendSelectionCheck:
+		service = "redis"
+		populated = len(wandbSpec.Redis) > 0
+		_, hasDefault = wandbSpec.Redis[v2.DefaultInstanceName]
+	case preflight.ObjectStoreBackendSelectionCheck:
+		service = "objectStore"
+		populated = len(wandbSpec.ObjectStore) > 0
+		_, hasDefault = wandbSpec.ObjectStore[v2.DefaultInstanceName]
+	case preflight.ClickHouseBackendSelectionCheck:
+		service = "clickhouse"
+		populated = len(wandbSpec.ClickHouse) > 0
+		_, hasDefault = wandbSpec.ClickHouse[v2.DefaultInstanceName]
+	default:
+		return preflight.Result{}, false
+	}
+
+	if !populated || hasDefault {
+		return preflight.Result{}, false
+	}
+	return preflight.NewResult(checkName, preflight.OutcomeFail,
+		fmt.Sprintf("spec.%s must contain a %q instance when the map is non-empty", service, v2.DefaultInstanceName)), true
 }
 
 // RunChecks plans and runs every matching check that doesn't create resources. It never asks for confirmation, so

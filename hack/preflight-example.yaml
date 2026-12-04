@@ -39,7 +39,7 @@ spec:
       secretName: wandb-tls
 
   mysql:
-    managed:
+    default:
       managedMysql: {}
     external:
       externalMysql:
@@ -58,7 +58,7 @@ spec:
               key: password
 
   redis:
-    standalone:
+    default:
       managedRedis:
         sentinel:
           enabled: false
@@ -79,7 +79,7 @@ spec:
               key: password
 
   objectStore:
-    managed:
+    default:
       managedObjectStore: {}
     external-s3:
       externalObjectStore:
@@ -103,7 +103,7 @@ spec:
               key: secret-key
 
   clickhouse:
-    managed:
+    default:
       managedClickhouse:
         serviceAccount:
           create: false

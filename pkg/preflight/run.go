@@ -359,7 +359,20 @@ func decodeInto(value, spec any) error {
 // RequiringConfirmation and ExecuteChecks use it so a skipped check is never
 // confirmed nor run.
 func skipList(cr *unstructured.Unstructured) map[string]bool {
-	return preflight.ParseSkipList(cr.GetAnnotations()[preflight.SkipPreflightsAnnotation])
+	skip := preflight.ParseSkipList(cr.GetAnnotations()[preflight.SkipPreflightsAnnotation])
+	// The operator replaced the original combined ClickHouse and object-store
+	// checks with explicit variants. Preserve the retired names as aliases so an
+	// existing skipPreflights annotation behaves the same in WSM and reconcile.
+	if skip[preflight.ExternalClickHouseCheck] {
+		skip[preflight.ExternalClickHouseNonReplicatedCheck] = true
+		skip[preflight.ExternalClickHouseReplicatedCheck] = true
+	}
+	if skip[preflight.ExternalObjectStoreCheck] {
+		skip[preflight.ExternalObjectStoreS3Check] = true
+		skip[preflight.ExternalObjectStoreGCSCheck] = true
+		skip[preflight.ExternalObjectStoreAzureCheck] = true
+	}
+	return skip
 }
 
 // collapse lets a passing check stand in for an unreachable failure of a check it covers on the same FieldPath.

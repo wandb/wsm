@@ -28,18 +28,12 @@ func init() {
 // checks land on `go get`.
 func PreflightCmd() *cobra.Command {
 	var (
-		kubeContext             string
-		namespace               string
-		offline                 bool
-		operatorVersion         string
-		operatorChartVersion    string
-		operatorChartRepository string
-		objectStoreWriteProbe   bool
-		kubeContext     string
-		namespace       string
-		offline         bool
-		operatorVersion string
-		verbose         bool
+		kubeContext           string
+		namespace             string
+		offline               bool
+		releaseCompatibility  preflightReleaseFlags
+		objectStoreWriteProbe bool
+		verbose               bool
 	)
 
 	cmd := &cobra.Command{
@@ -86,19 +80,10 @@ func PreflightCmd() *cobra.Command {
 			if namespace != "" {
 				cr.SetNamespace(namespace)
 			}
-			effectiveOperatorVersion := operatorVersion
-			if effectiveOperatorVersion == "" {
-				effectiveOperatorVersion = operatorChartVersion
-			}
-			runs, err := runPreflight(cmd.Context(), cr, preflight.ExecOptions{
-				Offline:                 offline,
-				OperatorVersion:         effectiveOperatorVersion,
-				OperatorChartVersion:    operatorChartVersion,
-				OperatorChartRepository: operatorChartRepository,
-				WSMVersion:              preflightWSMVersion(version),
-				RegistryAuth:            preflight.DockerRegistryAuth(),
-				ObjectStoreWriteProbe:   objectStoreWriteProbe,
-			})
+			opts := releaseCompatibility.execOptions(cmd)
+			opts.Offline = offline
+			opts.ObjectStoreWriteProbe = objectStoreWriteProbe
+			runs, err := runPreflight(cmd.Context(), cr, opts)
 			if err != nil {
 				return err
 			}
@@ -116,14 +101,44 @@ func PreflightCmd() *cobra.Command {
 	cmd.Flags().StringVar(&kubeContext, "context", "", "Kubeconfig context used to resolve Secret-backed values (valueFrom.secretKeyRef)")
 	cmd.Flags().StringVar(&namespace, "wandb-namespace", "", "Namespace the CR will be deployed to; overrides metadata.namespace and is where referenced Secrets are read (default: the CR's metadata.namespace)")
 	cmd.Flags().BoolVar(&offline, "offline", false, "Don't contact the cluster: skip cluster checks and don't read Secrets; static and connection checks still run")
-	cmd.Flags().StringVar(&operatorVersion, "operator-version", "", "Operator image version; defaults to --operator-chart-version")
-	cmd.Flags().StringVar(&operatorChartVersion, "operator-chart-version", defaultOperatorChartVersion, "Operator chart version checked for release compatibility (a leading v is accepted)")
-	cmd.Flags().StringVar(&operatorChartRepository, "operator-chart-repository", "", "Operator chart OCI repository; defaults to the CR image-registry mirror or the public W&B repository")
+	releaseCompatibility.addFlags(cmd)
 	cmd.Flags().BoolVar(&objectStoreWriteProbe, "object-store-write-probe", false, "Run the optional external object-store write/read/delete probe")
-	cmd.Flags().StringVar(&operatorVersion, "operator-version", "", "Operator version the CR will run under, checked against the server manifest's requiredOperatorVersion (default: not checked)")
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Print actionable warnings, notices, and failure explanations after the summary")
 
 	return cmd
+}
+
+// preflightReleaseFlags are the release inputs shared by standalone and
+// conversion preflight. Cobra's Changed state distinguishes the built-in chart
+// default from a chart version the user explicitly selected.
+type preflightReleaseFlags struct {
+	operatorVersion         string
+	operatorChartVersion    string
+	operatorChartRepository string
+}
+
+func (f *preflightReleaseFlags) addFlags(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&f.operatorVersion, "operator-version", "", "Operator image version; defaults to --operator-chart-version")
+	cmd.Flags().StringVar(&f.operatorChartVersion, "operator-chart-version", defaultOperatorChartVersion, "Operator chart version checked for release compatibility (a leading v is accepted)")
+	cmd.Flags().StringVar(&f.operatorChartRepository, "operator-chart-repository", "", "Operator chart OCI repository; defaults to the CR image-registry mirror or the public W&B repository")
+}
+
+func (f preflightReleaseFlags) execOptions(cmd *cobra.Command) preflight.ExecOptions {
+	chartVersion := f.operatorChartVersion
+	if f.operatorVersion != "" && !cmd.Flags().Changed("operator-chart-version") {
+		chartVersion = f.operatorVersion
+	}
+	operatorVersion := f.operatorVersion
+	if operatorVersion == "" {
+		operatorVersion = chartVersion
+	}
+	return preflight.ExecOptions{
+		OperatorVersion:         operatorVersion,
+		OperatorChartVersion:    chartVersion,
+		OperatorChartRepository: f.operatorChartRepository,
+		WSMVersion:              preflightWSMVersion(version),
+		RegistryAuth:            preflight.DockerRegistryAuth(),
+	}
 }
 
 // preflightWSMVersion keeps release builds comparable while treating `go run`
@@ -140,9 +155,6 @@ func preflightWSMVersion(raw string) string {
 	return raw
 }
 
-// runPreflight lists the checks found and, before running anything, asks once
-// for all checks that create resources. Declining skips only those checks;
-// every other check still runs.
 // runPreflight asks once for all checks that create resources. Declining skips
 // only those checks; every other check still runs.
 func runPreflight(ctx context.Context, cr *unstructured.Unstructured, opts preflight.ExecOptions) ([]preflight.CheckRun, error) {
@@ -256,24 +268,5 @@ func actionablePreflightMessage(message string) string {
 	if start == -1 {
 		return ""
 	}
-	fmt.Printf("\n%s\n", formatPreflightSummary(runs))
-}
-
-func formatPreflightSummary(runs []preflight.CheckRun) string {
-	var passed, failed, skipped, unknown int
-	for _, run := range runs {
-		switch run.Result.Outcome {
-		case operatorPreflight.OutcomePass:
-			passed++
-		case operatorPreflight.OutcomeFail:
-			failed++
-		case operatorPreflight.OutcomeSkipped:
-			skipped++
-		default:
-			unknown++
-		}
-	}
-
-	return fmt.Sprintf("Preflight summary: %d passed, %d failed, %d skipped, %d unknown", passed, failed, skipped, unknown)
 	return strings.TrimSpace(message[start:])
 }

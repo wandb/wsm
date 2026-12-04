@@ -99,6 +99,77 @@ func TestRunChecksSkipAnnotation(t *testing.T) {
 	}
 }
 
+func TestLegacySkipAliasesExpandToConnectionVariants(t *testing.T) {
+	cr := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{
+			"annotations": map[string]any{
+				operatorPreflight.SkipPreflightsAnnotation: strings.Join([]string{
+					operatorPreflight.ExternalClickHouseCheck,
+					operatorPreflight.ExternalObjectStoreCheck,
+				}, ","),
+			},
+		},
+	}}
+
+	skip := skipList(cr)
+	for _, name := range []string{
+		operatorPreflight.ExternalClickHouseCheck,
+		operatorPreflight.ExternalClickHouseNonReplicatedCheck,
+		operatorPreflight.ExternalClickHouseReplicatedCheck,
+		operatorPreflight.ExternalObjectStoreCheck,
+		operatorPreflight.ExternalObjectStoreS3Check,
+		operatorPreflight.ExternalObjectStoreGCSCheck,
+		operatorPreflight.ExternalObjectStoreAzureCheck,
+	} {
+		if !skip[name] {
+			t.Errorf("legacy annotation did not skip %s", name)
+		}
+	}
+
+	plan := make([]PlannedRun, 0, 5)
+	for _, name := range []string{
+		operatorPreflight.ExternalClickHouseNonReplicatedCheck,
+		operatorPreflight.ExternalClickHouseReplicatedCheck,
+		operatorPreflight.ExternalObjectStoreS3Check,
+		operatorPreflight.ExternalObjectStoreGCSCheck,
+		operatorPreflight.ExternalObjectStoreAzureCheck,
+	} {
+		plan = append(plan, PlannedRun{
+			Check:     operatorPreflight.Checks[name],
+			FieldPath: "spec.test",
+			value:     map[string]any{},
+		})
+	}
+	runs := ExecuteChecks(context.Background(), cr, plan, ExecOptions{Offline: true})
+	for _, run := range runs {
+		if run.Result.Outcome != operatorPreflight.OutcomeSkipped {
+			t.Errorf("%s outcome = %q, want skipped", run.Result.Check, run.Result.Outcome)
+		}
+	}
+}
+
+func TestExactVariantSkipDoesNotExpandToSiblingVariants(t *testing.T) {
+	cr := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{
+			"annotations": map[string]any{
+				operatorPreflight.SkipPreflightsAnnotation: operatorPreflight.ExternalObjectStoreS3Check,
+			},
+		},
+	}}
+	skip := skipList(cr)
+	if !skip[operatorPreflight.ExternalObjectStoreS3Check] {
+		t.Fatal("exact S3 variant was not skipped")
+	}
+	for _, name := range []string{
+		operatorPreflight.ExternalObjectStoreGCSCheck,
+		operatorPreflight.ExternalObjectStoreAzureCheck,
+	} {
+		if skip[name] {
+			t.Errorf("exact S3 skip unexpectedly expanded to %s", name)
+		}
+	}
+}
+
 // RunChecks never asks, so it must never create resources, whatever kubeconfig is current on a laptop or CI runner.
 func TestRunChecksDropsResourceCreateChecks(t *testing.T) {
 	var creating []string

@@ -63,8 +63,8 @@ func FetchResourceUsage(ctx context.Context, cs kubernetes.Interface, namespace 
 		for _, c := range it.Containers {
 			// metrics-server reports cpu in nanocores/millicores and memory in Ki;
 			// resource.Quantity parses either form.
-			if q, err := resource.ParseQuantity(c.Usage.CPU); err == nil {
-				cores += float64(q.MilliValue()) / 1000.0
+			if value, ok := parseCPUCores(c.Usage.CPU); ok {
+				cores += value
 			}
 			if q, err := resource.ParseQuantity(c.Usage.Memory); err == nil {
 				mem += q.Value()
@@ -75,4 +75,15 @@ func FetchResourceUsage(ctx context.Context, cs kubernetes.Interface, namespace 
 		out.TotalMemoryBytes += mem
 	}
 	return out, nil
+}
+
+func parseCPUCores(raw string) (float64, bool) {
+	q, err := resource.ParseQuantity(raw)
+	if err != nil {
+		return 0, false
+	}
+	// MilliValue rounds every positive sub-millicore quantity up before the pod
+	// sum is calculated. CPU quantities are already expressed in cores, so keep
+	// their fractional precision until after all containers have been summed.
+	return q.AsApproximateFloat64(), true
 }

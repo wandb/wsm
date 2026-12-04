@@ -35,7 +35,7 @@ WSM is a command-line tool that automates the deployment, upgrade, and managemen
 
 - [kubectl](https://kubernetes.io/docs/tasks/tools/) — configured to access your target cluster
 - [Docker](https://docs.docker.com/get-docker/) — required for Kind cluster creation and image handling
-- [Go](https://go.dev/doc/install) 1.27.3+ — only if you build WSM from source instead of installing a [release binary](./getting-started/installation.md) (`make build` needs no system libraries)
+- [Go](https://go.dev/doc/install) 1.27.4+ — only if you build WSM from source instead of installing a [release binary](./getting-started/installation.md) (`make build` needs no system libraries)
 
 ## Architecture Overview
 

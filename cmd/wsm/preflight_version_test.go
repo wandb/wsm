@@ -1,0 +1,103 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/spf13/cobra"
+)
+
+func TestPreflightWSMVersion(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "tagged release", raw: "v2.21.3", want: "v2.21.3"},
+		{name: "release without prefix", raw: "2.21.3", want: "2.21.3"},
+		{name: "prerelease", raw: "v2.22.0-beta.1", want: "v2.22.0-beta.1"},
+		{name: "git describe", raw: "v2.21.3-4-gabc1234", want: "dev"},
+		{name: "dirty release", raw: "v2.21.3-dirty", want: "dev"},
+		{name: "development build", raw: "dev", want: "dev"},
+		{name: "invalid", raw: "not-semver", want: "dev"},
+		{name: "empty", raw: "", want: "dev"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := preflightWSMVersion(tt.raw); got != tt.want {
+				t.Fatalf("preflightWSMVersion(%q) = %q, want %q", tt.raw, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPreflightReleaseVersionResolution(t *testing.T) {
+	tests := []struct {
+		name         string
+		args         []string
+		wantOperator string
+		wantChart    string
+	}{
+		{
+			name:         "defaults",
+			wantOperator: defaultOperatorChartVersion,
+			wantChart:    defaultOperatorChartVersion,
+		},
+		{
+			name:         "operator override selects matching chart",
+			args:         []string{"--operator-version", "2.0.0-beta.9"},
+			wantOperator: "2.0.0-beta.9",
+			wantChart:    "2.0.0-beta.9",
+		},
+		{
+			name:         "chart override selects matching operator",
+			args:         []string{"--operator-chart-version", "2.0.0-beta.11"},
+			wantOperator: "2.0.0-beta.11",
+			wantChart:    "2.0.0-beta.11",
+		},
+		{
+			name: "explicit mismatch is preserved for validation",
+			args: []string{
+				"--operator-version", "2.0.0-beta.9",
+				"--operator-chart-version", "2.0.0-beta.11",
+			},
+			wantOperator: "2.0.0-beta.9",
+			wantChart:    "2.0.0-beta.11",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var flags preflightReleaseFlags
+			cmd := &cobra.Command{Use: "test"}
+			flags.addFlags(cmd)
+			if err := cmd.ParseFlags(tt.args); err != nil {
+				t.Fatalf("ParseFlags: %v", err)
+			}
+			opts := flags.execOptions(cmd)
+			if opts.OperatorVersion != tt.wantOperator || opts.OperatorChartVersion != tt.wantChart {
+				t.Errorf("versions = operator %q, chart %q; want operator %q, chart %q",
+					opts.OperatorVersion, opts.OperatorChartVersion, tt.wantOperator, tt.wantChart)
+			}
+		})
+	}
+}
+
+func TestPreflightEntryPointsExposeReleaseFlags(t *testing.T) {
+	commands := map[string]*cobra.Command{
+		"preflight":  PreflightCmd(),
+		"convert-v2": ConvertV2Cmd(),
+	}
+	for commandName, command := range commands {
+		for _, flagName := range []string{
+			"operator-version",
+			"operator-chart-version",
+			"operator-chart-repository",
+			"verbose",
+		} {
+			if command.Flags().Lookup(flagName) == nil {
+				t.Errorf("%s command does not define --%s", commandName, flagName)
+			}
+		}
+	}
+}

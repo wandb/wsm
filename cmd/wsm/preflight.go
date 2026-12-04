@@ -4,15 +4,19 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/spf13/cobra"
 	operatorPreflight "github.com/wandb/operator/pkg/preflight"
 	"github.com/wandb/wsm/pkg/kubectl"
 	"github.com/wandb/wsm/pkg/preflight"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
+
+var gitDescribeVersion = regexp.MustCompile(`-\d+-g[0-9a-f]+(?:-dirty)?$`)
 
 func init() {
 	rootCmd.AddCommand(PreflightCmd())
@@ -24,11 +28,12 @@ func init() {
 // checks land on `go get`.
 func PreflightCmd() *cobra.Command {
 	var (
-		kubeContext     string
-		namespace       string
-		offline         bool
-		operatorVersion string
-		verbose         bool
+		kubeContext           string
+		namespace             string
+		offline               bool
+		releaseCompatibility  preflightReleaseFlags
+		objectStoreWriteProbe bool
+		verbose               bool
 	)
 
 	cmd := &cobra.Command{
@@ -48,8 +53,9 @@ func PreflightCmd() *cobra.Command {
 		  them report SKIPPED). Static checks and connection checks to external services and
 		  the manifest registry still run from this machine.
 
-		  The server manifest is pulled with your Docker credentials (docker login). Pass
-		  --operator-version to also check the manifest's required operator version.
+		  The server manifest and operator-chart tag are checked with your Docker
+		  credentials (docker login). The operator image defaults to the selected chart
+		  version and can be overridden with --operator-version.
 
 		  Checks run from the machine running wsm, not from inside the cluster. An endpoint
 		  reachable only from the cluster network (e.g. *.svc, private VPC hosts) may FAIL here
@@ -74,11 +80,10 @@ func PreflightCmd() *cobra.Command {
 			if namespace != "" {
 				cr.SetNamespace(namespace)
 			}
-			runs, err := runPreflight(cmd.Context(), cr, preflight.ExecOptions{
-				Offline:         offline,
-				OperatorVersion: operatorVersion,
-				RegistryAuth:    preflight.DockerRegistryAuth(),
-			})
+			opts := releaseCompatibility.execOptions(cmd)
+			opts.Offline = offline
+			opts.ObjectStoreWriteProbe = objectStoreWriteProbe
+			runs, err := runPreflight(cmd.Context(), cr, opts)
 			if err != nil {
 				return err
 			}
@@ -96,10 +101,58 @@ func PreflightCmd() *cobra.Command {
 	cmd.Flags().StringVar(&kubeContext, "context", "", "Kubeconfig context used to resolve Secret-backed values (valueFrom.secretKeyRef)")
 	cmd.Flags().StringVar(&namespace, "wandb-namespace", "", "Namespace the CR will be deployed to; overrides metadata.namespace and is where referenced Secrets are read (default: the CR's metadata.namespace)")
 	cmd.Flags().BoolVar(&offline, "offline", false, "Don't contact the cluster: skip cluster checks and don't read Secrets; static and connection checks still run")
-	cmd.Flags().StringVar(&operatorVersion, "operator-version", "", "Operator version the CR will run under, checked against the server manifest's requiredOperatorVersion (default: not checked)")
+	releaseCompatibility.addFlags(cmd)
+	cmd.Flags().BoolVar(&objectStoreWriteProbe, "object-store-write-probe", false, "Run the optional external object-store write/read/delete probe")
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Print actionable warnings, notices, and failure explanations after the summary")
 
 	return cmd
+}
+
+// preflightReleaseFlags are the release inputs shared by standalone and
+// conversion preflight. Cobra's Changed state distinguishes the built-in chart
+// default from a chart version the user explicitly selected.
+type preflightReleaseFlags struct {
+	operatorVersion         string
+	operatorChartVersion    string
+	operatorChartRepository string
+}
+
+func (f *preflightReleaseFlags) addFlags(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&f.operatorVersion, "operator-version", "", "Operator image version; defaults to --operator-chart-version")
+	cmd.Flags().StringVar(&f.operatorChartVersion, "operator-chart-version", defaultOperatorChartVersion, "Operator chart version checked for release compatibility (a leading v is accepted)")
+	cmd.Flags().StringVar(&f.operatorChartRepository, "operator-chart-repository", "", "Operator chart OCI repository; defaults to the CR image-registry mirror or the public W&B repository")
+}
+
+func (f preflightReleaseFlags) execOptions(cmd *cobra.Command) preflight.ExecOptions {
+	chartVersion := f.operatorChartVersion
+	if f.operatorVersion != "" && !cmd.Flags().Changed("operator-chart-version") {
+		chartVersion = f.operatorVersion
+	}
+	operatorVersion := f.operatorVersion
+	if operatorVersion == "" {
+		operatorVersion = chartVersion
+	}
+	return preflight.ExecOptions{
+		OperatorVersion:         operatorVersion,
+		OperatorChartVersion:    chartVersion,
+		OperatorChartRepository: f.operatorChartRepository,
+		WSMVersion:              preflightWSMVersion(version),
+		RegistryAuth:            preflight.DockerRegistryAuth(),
+	}
+}
+
+// preflightWSMVersion keeps release builds comparable while treating `go run`
+// and git-describe development strings as development builds rather than bad releases.
+func preflightWSMVersion(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if strings.HasSuffix(raw, "-dirty") || gitDescribeVersion.MatchString(raw) {
+		return "dev"
+	}
+	normalized := strings.TrimPrefix(raw, "v")
+	if _, err := semver.StrictNewVersion(normalized); err != nil {
+		return "dev"
+	}
+	return raw
 }
 
 // runPreflight asks once for all checks that create resources. Declining skips

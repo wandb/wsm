@@ -99,6 +99,77 @@ func TestRunChecksSkipAnnotation(t *testing.T) {
 	}
 }
 
+func TestLegacySkipAliasesExpandToConnectionVariants(t *testing.T) {
+	cr := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{
+			"annotations": map[string]any{
+				operatorPreflight.SkipPreflightsAnnotation: strings.Join([]string{
+					operatorPreflight.ExternalClickHouseCheck,
+					operatorPreflight.ExternalObjectStoreCheck,
+				}, ","),
+			},
+		},
+	}}
+
+	skip := skipList(cr)
+	for _, name := range []string{
+		operatorPreflight.ExternalClickHouseCheck,
+		operatorPreflight.ExternalClickHouseNonReplicatedCheck,
+		operatorPreflight.ExternalClickHouseReplicatedCheck,
+		operatorPreflight.ExternalObjectStoreCheck,
+		operatorPreflight.ExternalObjectStoreS3Check,
+		operatorPreflight.ExternalObjectStoreGCSCheck,
+		operatorPreflight.ExternalObjectStoreAzureCheck,
+	} {
+		if !skip[name] {
+			t.Errorf("legacy annotation did not skip %s", name)
+		}
+	}
+
+	plan := make([]PlannedRun, 0, 5)
+	for _, name := range []string{
+		operatorPreflight.ExternalClickHouseNonReplicatedCheck,
+		operatorPreflight.ExternalClickHouseReplicatedCheck,
+		operatorPreflight.ExternalObjectStoreS3Check,
+		operatorPreflight.ExternalObjectStoreGCSCheck,
+		operatorPreflight.ExternalObjectStoreAzureCheck,
+	} {
+		plan = append(plan, PlannedRun{
+			Check:     operatorPreflight.Checks[name],
+			FieldPath: "spec.test",
+			value:     map[string]any{},
+		})
+	}
+	runs := ExecuteChecks(context.Background(), cr, plan, ExecOptions{Offline: true})
+	for _, run := range runs {
+		if run.Result.Outcome != operatorPreflight.OutcomeSkipped {
+			t.Errorf("%s outcome = %q, want skipped", run.Result.Check, run.Result.Outcome)
+		}
+	}
+}
+
+func TestExactVariantSkipDoesNotExpandToSiblingVariants(t *testing.T) {
+	cr := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{
+			"annotations": map[string]any{
+				operatorPreflight.SkipPreflightsAnnotation: operatorPreflight.ExternalObjectStoreS3Check,
+			},
+		},
+	}}
+	skip := skipList(cr)
+	if !skip[operatorPreflight.ExternalObjectStoreS3Check] {
+		t.Fatal("exact S3 variant was not skipped")
+	}
+	for _, name := range []string{
+		operatorPreflight.ExternalObjectStoreGCSCheck,
+		operatorPreflight.ExternalObjectStoreAzureCheck,
+	} {
+		if skip[name] {
+			t.Errorf("exact S3 skip unexpectedly expanded to %s", name)
+		}
+	}
+}
+
 // RunChecks never asks, so it must never create resources, whatever kubeconfig is current on a laptop or CI runner.
 func TestRunChecksDropsResourceCreateChecks(t *testing.T) {
 	var creating []string
@@ -213,6 +284,41 @@ func TestExecuteChecksOfflineSkipsClusterChecks(t *testing.T) {
 		if r.Result.Outcome != want[i] {
 			t.Errorf("%s outcome = %q, want %q", r.Result.Check, r.Result.Outcome, want[i])
 		}
+	}
+}
+
+func TestExecuteChecksPassesReleaseAndObjectStoreOptions(t *testing.T) {
+	check := operatorPreflight.Check{
+		Name:         "releaseOptions",
+		Type:         operatorPreflight.TypeStatic,
+		ResourceReqs: []operatorPreflight.ResourceReq{operatorPreflight.ReqReadOnly},
+		NewSpec:      func() any { return &map[string]any{} },
+		Run: func(_ context.Context, _ any, env operatorPreflight.Env) operatorPreflight.Result {
+			if env.OperatorVersion != "2.0.0-beta.11" || env.OperatorChartVersion != "v2.0.0-beta.11" ||
+				env.OperatorChartRepository != "oci://registry.example.com/wandb/charts/operator" ||
+				env.WSMVersion != "v2.21.3" || !env.ObjectStoreWriteProbe || env.Wandb == nil ||
+				env.Wandb.Version != "0.86.2" {
+				return operatorPreflight.Result{
+					Check: "releaseOptions", Outcome: operatorPreflight.OutcomeFail,
+					Message: "release or object-store options were not passed through",
+				}
+			}
+			return operatorPreflight.Result{Check: "releaseOptions", Outcome: operatorPreflight.OutcomePass}
+		},
+	}
+	plan := []PlannedRun{{Check: check, FieldPath: "spec", value: map[string]any{}}}
+	cr := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
+		"wandb": map[string]any{"version": "0.86.2"},
+	}}}
+	runs := ExecuteChecks(context.Background(), cr, plan, ExecOptions{
+		OperatorVersion:         "2.0.0-beta.11",
+		OperatorChartVersion:    "v2.0.0-beta.11",
+		OperatorChartRepository: "oci://registry.example.com/wandb/charts/operator",
+		WSMVersion:              "v2.21.3",
+		ObjectStoreWriteProbe:   true,
+	})
+	if len(runs) != 1 || runs[0].Result.Outcome != operatorPreflight.OutcomePass {
+		t.Fatalf("runs = %+v, want one passing result", runs)
 	}
 }
 

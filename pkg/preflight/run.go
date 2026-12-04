@@ -63,6 +63,9 @@ type ExecOptions struct {
 	// Mapper answers TypeCluster checks. Nil uses wsm's kubectl discovery when the
 	// plan has a cluster check to run.
 	Mapper meta.RESTMapper
+	// Discovery reads the Kubernetes server version and served API resources.
+	// Nil uses the selected kubeconfig context when a cluster check will run.
+	Discovery preflight.KubernetesDiscovery
 	// OperatorVersion is compared against the server manifest's
 	// requiredOperatorVersion; empty skips the comparison.
 	OperatorVersion string
@@ -147,6 +150,7 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 	env := preflight.Env{
 		Resolve:         resolve,
 		Mapper:          opts.Mapper,
+		Discovery:       opts.Discovery,
 		OperatorVersion: opts.OperatorVersion,
 		RegistryAuth:    opts.RegistryAuth,
 	}
@@ -164,6 +168,13 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		if env.Mapper == nil {
 			if m, err := kubectl.RefreshRESTMapper(); err == nil {
 				env.Mapper = m
+			}
+		}
+		// Left nil on error: discovery-based checks then report unknown with an
+		// actionable message instead of aborting the whole preflight run.
+		if env.Discovery == nil {
+			if _, clientset, err := kubectl.GetClientset(); err == nil {
+				env.Discovery = clientset.Discovery()
 			}
 		}
 		// Left nil on error: checks that read objects then report skipped instead of aborting the run.

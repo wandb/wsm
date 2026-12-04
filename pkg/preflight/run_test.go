@@ -9,8 +9,20 @@ import (
 	v2 "github.com/wandb/operator/api/v2"
 	operatorPreflight "github.com/wandb/operator/pkg/preflight"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sversion "k8s.io/apimachinery/pkg/version"
 )
+
+type fakeKubernetesDiscovery struct{}
+
+func (*fakeKubernetesDiscovery) ServerVersion() (*k8sversion.Info, error) {
+	return &k8sversion.Info{GitVersion: "v1.30.0"}, nil
+}
+
+func (*fakeKubernetesDiscovery) ServerResourcesForGroupVersion(string) (*metav1.APIResourceList, error) {
+	return &metav1.APIResourceList{}, nil
+}
 
 func TestReadCR(t *testing.T) {
 	cr, err := ReadCR([]byte("apiVersion: apps.wandb.com/v2\nkind: WeightsAndBiases\nmetadata:\n  name: wandb\n  namespace: wandb\n"))
@@ -213,6 +225,28 @@ func TestExecuteChecksOfflineSkipsClusterChecks(t *testing.T) {
 		if r.Result.Outcome != want[i] {
 			t.Errorf("%s outcome = %q, want %q", r.Result.Check, r.Result.Outcome, want[i])
 		}
+	}
+}
+
+func TestExecuteChecksPassesKubernetesDiscovery(t *testing.T) {
+	discovery := &fakeKubernetesDiscovery{}
+	check := operatorPreflight.Check{
+		Name:         "discovery",
+		Type:         operatorPreflight.TypeStatic,
+		ResourceReqs: []operatorPreflight.ResourceReq{operatorPreflight.ReqReadOnly},
+		NewSpec:      func() any { return &map[string]any{} },
+		Run: func(_ context.Context, _ any, env operatorPreflight.Env) operatorPreflight.Result {
+			if env.Discovery != discovery {
+				return operatorPreflight.NewResult("discovery", operatorPreflight.OutcomeFail,
+					"Kubernetes discovery client was not passed through")
+			}
+			return operatorPreflight.NewResult("discovery", operatorPreflight.OutcomePass, "")
+		},
+	}
+	plan := []PlannedRun{{Check: check, FieldPath: "spec", value: map[string]any{}}}
+	runs := ExecuteChecks(context.Background(), &unstructured.Unstructured{}, plan, ExecOptions{Discovery: discovery})
+	if len(runs) != 1 || runs[0].Result.Outcome != operatorPreflight.OutcomePass {
+		t.Fatalf("runs = %+v, want one passing result", runs)
 	}
 }
 

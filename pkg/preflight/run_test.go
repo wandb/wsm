@@ -260,6 +260,9 @@ func TestExecuteChecksLimitsClientToResourceCreatePlans(t *testing.T) {
 					if !env.ConvertedFromV1 {
 						t.Error("converted-from-v1 metadata was not propagated")
 					}
+					if env.LegacyV1ValuesJSON != `{}` {
+						t.Errorf("legacy v1 values = %q, want {}", env.LegacyV1ValuesJSON)
+					}
 					if env.FieldPath != "spec" {
 						t.Errorf("field path = %q, want spec", env.FieldPath)
 					}

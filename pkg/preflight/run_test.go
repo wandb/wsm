@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	v1 "github.com/wandb/operator/api/v1"
 	v2 "github.com/wandb/operator/api/v2"
 	operatorPreflight "github.com/wandb/operator/pkg/preflight"
 	corev1 "k8s.io/api/core/v1"
@@ -253,6 +254,12 @@ func TestExecuteChecksLimitsClientToResourceCreatePlans(t *testing.T) {
 					if env.CRName != "example" {
 						t.Errorf("CR name = %q, want example", env.CRName)
 					}
+					if env.CRUID != "example-uid" {
+						t.Errorf("CR UID = %q, want example-uid", env.CRUID)
+					}
+					if !env.ConvertedFromV1 {
+						t.Error("converted-from-v1 metadata was not propagated")
+					}
 					if env.FieldPath != "spec" {
 						t.Errorf("field path = %q, want spec", env.FieldPath)
 					}
@@ -263,9 +270,14 @@ func TestExecuteChecksLimitsClientToResourceCreatePlans(t *testing.T) {
 			if tt.skip {
 				annotations[operatorPreflight.SkipPreflightsAnnotation] = check.Name
 			}
+			annotations[v1.V1ChartAnnotation] = `{"name":"operator-wandb"}`
+			annotations[v1.V1ValuesAnnotation] = `{}`
 			cr := &unstructured.Unstructured{Object: map[string]any{
-				"metadata": map[string]any{"name": "example", "namespace": "wandb", "annotations": annotations},
-				"spec":     map[string]any{},
+				"metadata": map[string]any{
+					"name": "example", "namespace": "wandb", "uid": "example-uid",
+					"annotations": annotations,
+				},
+				"spec": map[string]any{},
 			}}
 
 			runs := ExecuteChecks(context.Background(), cr, []PlannedRun{{

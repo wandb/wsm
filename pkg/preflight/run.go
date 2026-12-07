@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	v1 "github.com/wandb/operator/api/v1"
 	v2 "github.com/wandb/operator/api/v2"
 	preflight "github.com/wandb/operator/pkg/preflight"
 	"github.com/wandb/operator/pkg/wandb/manifest"
@@ -154,12 +155,15 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 	default:
 		resolve = SecretResolver(cr.GetNamespace())
 	}
+	annotations := cr.GetAnnotations()
 	env := preflight.Env{
 		Resolve:         resolve,
 		Mapper:          opts.Mapper,
 		OperatorVersion: opts.OperatorVersion,
 		RegistryAuth:    opts.RegistryAuth,
 		CRName:          cr.GetName(),
+		CRUID:           cr.GetUID(),
+		ConvertedFromV1: annotations[v1.V1ChartAnnotation] != "" && annotations[v1.V1ValuesAnnotation] != "",
 		Namespace:       cr.GetNamespace(),
 	}
 	switch {

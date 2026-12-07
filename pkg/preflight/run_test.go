@@ -263,6 +263,9 @@ func TestExecuteChecksLimitsClientToResourceCreatePlans(t *testing.T) {
 					if env.LegacyV1ValuesJSON != `{}` {
 						t.Errorf("legacy v1 values = %q, want {}", env.LegacyV1ValuesJSON)
 					}
+					if !env.LegacyCRTakeoverAcknowledged {
+						t.Error("legacy CR takeover acknowledgement was not propagated")
+					}
 					if env.FieldPath != "spec" {
 						t.Errorf("field path = %q, want spec", env.FieldPath)
 					}
@@ -285,7 +288,7 @@ func TestExecuteChecksLimitsClientToResourceCreatePlans(t *testing.T) {
 
 			runs := ExecuteChecks(context.Background(), cr, []PlannedRun{{
 				Check: check, FieldPath: "spec", value: map[string]any{},
-			}}, ExecOptions{Client: clusterClient})
+			}}, ExecOptions{Client: clusterClient, LegacyCRTakeoverAcknowledged: true})
 			if tt.skip {
 				if plansResourceCreateCheck([]PlannedRun{{Check: check}}, ExecOptions{}, skipList(cr)) {
 					t.Error("skipped resource-creation check exposed a write client")

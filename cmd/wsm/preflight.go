@@ -24,12 +24,13 @@ func init() {
 // checks land on `go get`.
 func PreflightCmd() *cobra.Command {
 	var (
-		kubeContext       string
-		namespace         string
-		offline           bool
-		operatorVersion   string
-		operatorNamespace string
-		verbose           bool
+		kubeContext               string
+		namespace                 string
+		offline                   bool
+		operatorVersion           string
+		operatorNamespace         string
+		acknowledgeLegacyTakeover bool
+		verbose                   bool
 	)
 
 	cmd := &cobra.Command{
@@ -76,10 +77,11 @@ func PreflightCmd() *cobra.Command {
 				cr.SetNamespace(namespace)
 			}
 			runs, err := runPreflight(cmd.Context(), cr, preflight.ExecOptions{
-				Offline:           offline,
-				OperatorVersion:   operatorVersion,
-				OperatorNamespace: operatorNamespace,
-				RegistryAuth:      preflight.DockerRegistryAuth(),
+				Offline:                      offline,
+				OperatorVersion:              operatorVersion,
+				OperatorNamespace:            operatorNamespace,
+				RegistryAuth:                 preflight.DockerRegistryAuth(),
+				LegacyCRTakeoverAcknowledged: acknowledgeLegacyTakeover,
 			})
 			if err != nil {
 				return err
@@ -100,6 +102,7 @@ func PreflightCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&offline, "offline", false, "Don't contact the cluster: skip cluster checks and don't read Secrets; static and connection checks still run")
 	cmd.Flags().StringVar(&operatorVersion, "operator-version", "", "Operator version the CR will run under, checked against the server manifest's requiredOperatorVersion (default: not checked)")
 	cmd.Flags().StringVar(&operatorNamespace, "operator-namespace", "wandb-operators", "Namespace containing the wandb-operator Helm release")
+	cmd.Flags().BoolVar(&acknowledgeLegacyTakeover, "acknowledge-legacy-takeover", false, "Acknowledge that installing v2 immediately converts and takes over an existing v1 CR")
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Print actionable warnings, notices, and failure explanations after the summary")
 
 	return cmd

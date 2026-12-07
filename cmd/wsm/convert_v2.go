@@ -29,12 +29,13 @@ var roundTripAnnotations = []string{
 // side-by-side compare in an editor.
 func ConvertV2Cmd() *cobra.Command {
 	var (
-		kubeContext    string
-		wandbName      string
-		wandbNamespace string
-		outputPath     string
-		stripRoundTrip bool
-		skipPreflight  bool
+		kubeContext               string
+		wandbName                 string
+		wandbNamespace            string
+		outputPath                string
+		stripRoundTrip            bool
+		skipPreflight             bool
+		acknowledgeLegacyTakeover bool
 	)
 
 	cmd := &cobra.Command{
@@ -84,7 +85,9 @@ what the in-cluster webhook would emit after upgrade.`,
 				return nil
 			}
 			fmt.Println("\nRunning preflight checks against the converted v2 CR...")
-			runs, err := runPreflight(ctx, v2CR, preflight.ExecOptions{})
+			runs, err := runPreflight(ctx, v2CR, preflight.ExecOptions{
+				LegacyCRTakeoverAcknowledged: acknowledgeLegacyTakeover,
+			})
 			if err != nil {
 				return err
 			}
@@ -99,6 +102,7 @@ what the in-cluster webhook would emit after upgrade.`,
 	cmd.Flags().StringVarP(&outputPath, "output", "o", "", "Output path: the diff file (unified) or the base path for the two files (split)")
 	cmd.Flags().BoolVar(&stripRoundTrip, "strip-roundtrip", false, "Drop the legacy v1-chart/v1-values round-trip annotations that bloat the output")
 	cmd.Flags().BoolVar(&skipPreflight, "skip-preflight", false, "Don't run preflight checks against the converted v2 CR")
+	cmd.Flags().BoolVar(&acknowledgeLegacyTakeover, "acknowledge-legacy-takeover", false, "Acknowledge that installing v2 immediately converts and takes over the v1 CR")
 	return cmd
 }
 

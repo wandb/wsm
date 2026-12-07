@@ -80,6 +80,9 @@ type ExecOptions struct {
 	// HelmApplyMode overrides Helm release discovery, primarily for callers and tests
 	// that already have the release metadata.
 	HelmApplyMode *preflight.HelmApplyModeContext
+	// LegacyCRTakeoverAcknowledged records the user's explicit acceptance that
+	// installing v2 immediately converts and takes over an existing v1 CR.
+	LegacyCRTakeoverAcknowledged bool
 }
 
 // PlanChecks lists every registered check whose CRField is present in cr without
@@ -177,16 +180,17 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		helmApplyMode = InspectOperatorHelmApplyMode(opts.OperatorNamespace)
 	}
 	env := preflight.Env{
-		Resolve:            resolve,
-		Mapper:             opts.Mapper,
-		OperatorVersion:    opts.OperatorVersion,
-		RegistryAuth:       opts.RegistryAuth,
-		CRName:             cr.GetName(),
-		CRUID:              cr.GetUID(),
-		ConvertedFromV1:    annotations[v1.V1ChartAnnotation] != "" && annotations[v1.V1ValuesAnnotation] != "",
-		LegacyV1ValuesJSON: annotations[v1.V1ValuesAnnotation],
-		Namespace:          cr.GetNamespace(),
-		HelmApplyMode:      helmApplyMode,
+		Resolve:                      resolve,
+		Mapper:                       opts.Mapper,
+		OperatorVersion:              opts.OperatorVersion,
+		RegistryAuth:                 opts.RegistryAuth,
+		CRName:                       cr.GetName(),
+		CRUID:                        cr.GetUID(),
+		ConvertedFromV1:              annotations[v1.V1ChartAnnotation] != "" && annotations[v1.V1ValuesAnnotation] != "",
+		LegacyV1ValuesJSON:           annotations[v1.V1ValuesAnnotation],
+		Namespace:                    cr.GetNamespace(),
+		LegacyCRTakeoverAcknowledged: opts.LegacyCRTakeoverAcknowledged,
+		HelmApplyMode:                helmApplyMode,
 	}
 	switch {
 	case opts.Client != nil:

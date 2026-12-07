@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	operatorPreflight "github.com/wandb/operator/pkg/preflight"
 	"github.com/wandb/wsm/pkg/preflight"
 )
@@ -79,13 +80,45 @@ func TestActionablePreflightMessageKeepsWarningTail(t *testing.T) {
 	}
 }
 
-func TestPreflightCommandHasVerboseFlag(t *testing.T) {
-	flag := PreflightCmd().Flags().Lookup("verbose")
-	if flag == nil {
-		t.Fatal("preflight command does not define --verbose")
+func TestPreflightEntryPointsHaveSharedFlags(t *testing.T) {
+	commands := map[string]*cobra.Command{
+		"preflight":  PreflightCmd(),
+		"convert-v2": ConvertV2Cmd(),
 	}
-	if flag.DefValue != "false" {
-		t.Errorf("--verbose default = %q, want false", flag.DefValue)
+	wantDefaults := map[string]string{
+		"verbose":                    "false",
+		"moco-enabled":               "true",
+		"redis-operator-enabled":     "true",
+		"seaweedfs-operator-enabled": "true",
+	}
+	for commandName, command := range commands {
+		for flagName, wantDefault := range wantDefaults {
+			flag := command.Flags().Lookup(flagName)
+			if flag == nil {
+				t.Errorf("%s command does not define --%s", commandName, flagName)
+				continue
+			}
+			if flag.DefValue != wantDefault {
+				t.Errorf("%s --%s default = %q, want %q", commandName, flagName, flag.DefValue, wantDefault)
+			}
+		}
+	}
+}
+
+func TestOptionalComponentFlagsConfig(t *testing.T) {
+	var flags optionalComponentFlags
+	command := &cobra.Command{Use: "test"}
+	flags.addFlags(command)
+	if err := command.ParseFlags([]string{
+		"--moco-enabled=false",
+		"--redis-operator-enabled=false",
+		"--seaweedfs-operator-enabled=false",
+	}); err != nil {
+		t.Fatalf("ParseFlags: %v", err)
+	}
+	config := flags.config()
+	if config.MOCOEnabled || config.RedisOperatorEnabled || config.SeaweedFSOperatorEnabled {
+		t.Errorf("config = %+v, want every optional component disabled", config)
 	}
 }
 

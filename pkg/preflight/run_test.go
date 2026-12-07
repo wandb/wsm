@@ -300,6 +300,38 @@ func TestExecuteChecksLimitsClientToResourceCreatePlans(t *testing.T) {
 	}
 }
 
+func TestExecuteChecksPassesHelmApplyModeContext(t *testing.T) {
+	clusterClient := fake.NewClientBuilder().Build()
+	helmContext := &operatorPreflight.HelmApplyModeContext{
+		ReleaseName: "wandb-operator", ReleaseNamespace: "operators", ReleaseFound: true,
+		ReleaseApplyMethod: operatorPreflight.HelmApplyModeServerSide,
+		UpgradeApplyMode:   operatorPreflight.HelmApplyModeAuto,
+		ForceConflicts:     true,
+	}
+	checked := false
+	check := operatorPreflight.Check{
+		Name:         operatorPreflight.HelmApplyModeCheck,
+		CRField:      "spec",
+		Type:         operatorPreflight.TypeCluster,
+		ResourceReqs: []operatorPreflight.ResourceReq{operatorPreflight.ReqReadOnly},
+		NewSpec:      func() any { return &map[string]any{} },
+		Run: func(_ context.Context, _ any, env operatorPreflight.Env) operatorPreflight.Result {
+			checked = true
+			if env.HelmApplyMode != helmContext {
+				t.Errorf("Helm apply-mode context = %#v, want supplied context", env.HelmApplyMode)
+			}
+			return operatorPreflight.NewResult(operatorPreflight.HelmApplyModeCheck, operatorPreflight.OutcomePass, "")
+		},
+	}
+	cr := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}
+	runs := ExecuteChecks(t.Context(), cr, []PlannedRun{{Check: check, FieldPath: "spec", value: map[string]any{}}}, ExecOptions{
+		Client: clusterClient, HelmApplyMode: helmContext,
+	})
+	if !checked || len(runs) != 1 || runs[0].Result.Outcome != operatorPreflight.OutcomePass {
+		t.Fatalf("checked = %v, runs = %+v", checked, runs)
+	}
+}
+
 func TestRequiringConfirmation(t *testing.T) {
 	var ran []string
 	create := fakeCheck("createsPods", operatorPreflight.TypeConnection, &ran, operatorPreflight.ReqReadWrite, operatorPreflight.ReqResourceCreate)

@@ -24,11 +24,12 @@ func init() {
 // checks land on `go get`.
 func PreflightCmd() *cobra.Command {
 	var (
-		kubeContext     string
-		namespace       string
-		offline         bool
-		operatorVersion string
-		verbose         bool
+		kubeContext       string
+		namespace         string
+		offline           bool
+		operatorVersion   string
+		operatorNamespace string
+		verbose           bool
 	)
 
 	cmd := &cobra.Command{
@@ -75,9 +76,10 @@ func PreflightCmd() *cobra.Command {
 				cr.SetNamespace(namespace)
 			}
 			runs, err := runPreflight(cmd.Context(), cr, preflight.ExecOptions{
-				Offline:         offline,
-				OperatorVersion: operatorVersion,
-				RegistryAuth:    preflight.DockerRegistryAuth(),
+				Offline:           offline,
+				OperatorVersion:   operatorVersion,
+				OperatorNamespace: operatorNamespace,
+				RegistryAuth:      preflight.DockerRegistryAuth(),
 			})
 			if err != nil {
 				return err
@@ -93,10 +95,11 @@ func PreflightCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&kubeContext, "context", "", "Kubeconfig context used to resolve Secret-backed values (valueFrom.secretKeyRef)")
+	cmd.Flags().StringVar(&kubeContext, "context", "", "Kubeconfig context used for cluster reads, Helm release inspection, and Secret-backed values")
 	cmd.Flags().StringVar(&namespace, "wandb-namespace", "", "Namespace the CR will be deployed to; overrides metadata.namespace and is where referenced Secrets are read (default: the CR's metadata.namespace)")
 	cmd.Flags().BoolVar(&offline, "offline", false, "Don't contact the cluster: skip cluster checks and don't read Secrets; static and connection checks still run")
 	cmd.Flags().StringVar(&operatorVersion, "operator-version", "", "Operator version the CR will run under, checked against the server manifest's requiredOperatorVersion (default: not checked)")
+	cmd.Flags().StringVar(&operatorNamespace, "operator-namespace", "wandb-operators", "Namespace containing the wandb-operator Helm release")
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Print actionable warnings, notices, and failure explanations after the summary")
 
 	return cmd

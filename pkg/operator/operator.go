@@ -1202,7 +1202,8 @@ func DeployOperator(
 		upgradeClient.Namespace = namespace
 		upgradeClient.Version = chartVersion
 		upgradeClient.WaitStrategy = "hookOnly"
-		upgradeClient.ForceConflicts = true
+		upgradeClient.ServerSideApply = OperatorUpgradeApplyMode
+		upgradeClient.ForceConflicts = OperatorUpgradeForceConflicts
 		if installTimeout > 0 {
 			upgradeClient.Timeout = installTimeout
 		}

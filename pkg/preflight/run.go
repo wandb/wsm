@@ -74,6 +74,12 @@ type ExecOptions struct {
 	// Set it to pin the run to one cluster; nil builds one from wsm's kubectl
 	// config, i.e. whatever context wsm currently targets.
 	Client client.Client
+	// OperatorNamespace is where wsm looks up the wandb-operator Helm release
+	// for installer compatibility checks. Empty disables that lookup.
+	OperatorNamespace string
+	// HelmApplyMode overrides Helm release discovery, primarily for callers and tests
+	// that already have the release metadata.
+	HelmApplyMode *preflight.HelmApplyModeContext
 }
 
 // PlanChecks lists every registered check whose CRField is present in cr without
@@ -141,6 +147,15 @@ func plansResourceCreateCheck(plan []PlannedRun, opts ExecOptions, skip map[stri
 	return false
 }
 
+func plansNamedCheck(plan []PlannedRun, opts ExecOptions, skip map[string]bool, name string) bool {
+	for _, p := range plan {
+		if p.Check.Name == name && !skip[name] && willRun(p.Check, opts) {
+			return true
+		}
+	}
+	return false
+}
+
 // ExecuteChecks runs a plan from PlanChecks. Confirmation is the caller's job:
 // ExecuteChecks runs every check opts allows.
 func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []PlannedRun, opts ExecOptions) []CheckRun {
@@ -156,6 +171,11 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		resolve = SecretResolver(cr.GetNamespace())
 	}
 	annotations := cr.GetAnnotations()
+	helmApplyMode := opts.HelmApplyMode
+	if helmApplyMode == nil && opts.OperatorNamespace != "" &&
+		plansNamedCheck(plan, opts, skip, preflight.HelmApplyModeCheck) {
+		helmApplyMode = InspectOperatorHelmApplyMode(opts.OperatorNamespace)
+	}
 	env := preflight.Env{
 		Resolve:         resolve,
 		Mapper:          opts.Mapper,
@@ -165,6 +185,7 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		CRUID:           cr.GetUID(),
 		ConvertedFromV1: annotations[v1.V1ChartAnnotation] != "" && annotations[v1.V1ValuesAnnotation] != "",
 		Namespace:       cr.GetNamespace(),
+		HelmApplyMode:   helmApplyMode,
 	}
 	switch {
 	case opts.Client != nil:

@@ -89,6 +89,16 @@ func TestPreflightCommandHasVerboseFlag(t *testing.T) {
 	}
 }
 
+func TestPreflightCommandHasOperatorNamespaceFlag(t *testing.T) {
+	flag := PreflightCmd().Flags().Lookup("operator-namespace")
+	if flag == nil {
+		t.Fatal("preflight command does not define --operator-namespace")
+	}
+	if flag.DefValue != "wandb-operators" {
+		t.Errorf("--operator-namespace default = %q, want wandb-operators", flag.DefValue)
+	}
+}
+
 func preflightOutputTestRuns() []preflight.CheckRun {
 	return []preflight.CheckRun{
 		{FieldPath: "spec", Result: operatorPreflight.Result{

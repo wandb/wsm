@@ -3,49 +3,154 @@ kind: WeightsAndBiases
 metadata:
   name: wandb-preflight
   namespace: wandb
+  annotations:
+    skipPreflights: externalMysqlCheck,externalRedisCheck,externalClickHouseNonReplicatedCheck,externalClickHouseReplicatedCheck,externalObjectStoreS3Check,externalObjectStoreGCSCheck,externalObjectStoreAzureCheck,serverManifestCheck,releaseCompatibilityCheck
 spec:
   size: dev
+  adminConsoleEnabled: false
+
+  global:
+    proxy:
+      noProxy:
+        - .example.internal
+        - 10.0.0.0/8
 
   wandb:
     hostname: https://wandb.example.com
     version: "0.86.2"
-    bucketProxy: false
+    features:
+      weaveTrace: true
+    serviceAccount:
+      create: false
+      serviceAccountName: wandb-runtime
+    notifications:
+      email:
+        sink:
+          value: smtp://mail.example.com:25
+
+  networking:
+    mode: gateway
+    gatewayAPI:
+      gateway:
+        managed: false
+        gatewayRef:
+          name: shared-gateway
+    tls:
+      secretName: wandb-tls
 
   mysql:
     default:
+      managedMysql: {}
+    external:
       externalMysql:
-        host: {value: 127.0.0.1}
-        port: {value: "13306"}
-        database: {value: wandb_local}
-        username: {value: wandb}
-        password: {value: wandb}
+        host:
+          value: mysql.example.internal
+        port:
+          value: "3306"
+        database:
+          value: wandb
+        username:
+          value: wandb
+        password:
+          valueFrom:
+            secretKeyRef:
+              name: external-mysql
+              key: password
 
   redis:
     default:
+      managedRedis:
+        sentinel:
+          enabled: false
+    sentinel:
+      managedRedis:
+        sentinel:
+          enabled: true
+    external:
       externalRedis:
-        host: {value: 127.0.0.1}
-        port: {value: "16379"}
-
-  clickhouse:
-    default:
-      externalClickhouse:
-        host: {value: 127.0.0.1}
-        httpPort: {value: "18123"}
-        tcpPort: {value: "19000"}
-        database: {value: wandb}
-        username: {value: wandb}
-        password: {value: wandb}
-        replicated: {value: "false"}
+        host:
+          value: redis.example.internal
+        port:
+          value: "6379"
+        password:
+          valueFrom:
+            secretKeyRef:
+              name: external-redis
+              key: password
 
   objectStore:
     default:
+      managedObjectStore: {}
+    external-s3:
       externalObjectStore:
-        provider: {value: s3}
-        endpoint: {value: 127.0.0.1}
-        port: {value: "18333"}
-        bucket: {value: wandb}
-        region: {value: us-east-1}
-        tlsEnabled: {value: "false"}
-        forcePathStyle: {value: "true"}
-        accessKey: {value: seaweedfs}
-        secretKey: {value: seaweedfs}
+        provider:
+          value: s3
+        endpoint:
+          value: https://s3.example.internal
+        bucket:
+          value: wandb
+        region:
+          value: us-east-1
+        accessKey:
+          valueFrom:
+            secretKeyRef:
+              name: external-object-store
+              key: access-key
+        secretKey:
+          valueFrom:
+            secretKeyRef:
+              name: external-object-store
+              key: secret-key
+
+  clickhouse:
+    default:
+      managedClickhouse:
+        serviceAccount:
+          create: false
+          serviceAccountName: clickhouse-runtime
+    external-non-replicated:
+      externalClickhouse:
+        host:
+          value: clickhouse-one.example.internal
+        tcpPort:
+          value: "9000"
+        httpPort:
+          value: "8123"
+        database:
+          value: wandb
+        username:
+          value: wandb
+        password:
+          valueFrom:
+            secretKeyRef:
+              name: external-clickhouse-one
+              key: password
+        replicated:
+          value: "false"
+    external-replicated:
+      externalClickhouse:
+        host:
+          value: clickhouse-cluster.example.internal
+        tcpPort:
+          value: "9000"
+        httpPort:
+          value: "8123"
+        database:
+          value: wandb
+        username:
+          value: wandb
+        password:
+          valueFrom:
+            secretKeyRef:
+              name: external-clickhouse-cluster
+              key: password
+        replicated:
+          value: "true"
+        clusterName:
+          value: wandb-cluster
+
+  kafka:
+    managedKafka:
+      serviceAccount:
+        create: false
+        serviceAccountName: kafka-runtime

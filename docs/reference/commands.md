@@ -990,6 +990,9 @@ Access is one or more of `readOnly`, `readWrite` and `resourceCreate`. The check
 | `--operator-version` | chart version | Operator image version checked against the chart and server manifest. When supplied without `--operator-chart-version`, it selects the matching chart version too. |
 | `--operator-chart-repository` | CR mirror or public W&B | OCI repository containing the operator chart. |
 | `--object-store-write-probe` | `false` | Opt external object-store checks into a write/read/delete probe. |
+| `--moco-enabled` | `true` | Effective `moco.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
+| `--redis-operator-enabled` | `true` | Effective `redis-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
+| `--seaweedfs-operator-enabled` | `true` | Effective `seaweedfs-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
 | `--verbose` | `false` | Print actionable warnings, notices and failure explanations after the summary. |
 
 #### What happens when you run it
@@ -1000,6 +1003,8 @@ Access is one or more of `readOnly`, `readWrite` and `resourceCreate`. The check
 3. **Summary.** WSM prints the numbers of passed, skipped and failed checks. `UNKNOWN` is counted as failed because both outcomes make the command exit non-zero. With `--verbose`, actionable warnings, notices and failure explanations appear after the summary; routine success and skip messages remain hidden.
 
 Use `--offline` to exercise local selection and validation checks without reaching Kubernetes. Connection checks using literal endpoints can still contact those endpoints; list them in the `skipPreflights` annotation when a fully local run is required.
+
+The hostname check is production-oriented and intentionally rejects `localhost` and loopback IP addresses. A local Kind configuration can skip only that check with `skipPreflights: hostnameConfigurationCheck` when the remaining checks are still useful.
 
 To skip checks, list their names (comma-separated) in the CR's `skipPreflights` annotation:
 
@@ -1032,9 +1037,12 @@ wsm convert-v2 [--context <kubeconfig-context>] [flags]
 | `--operator-chart-version` | `2.0.0-beta.10` | Operator chart version checked by `releaseCompatibilityCheck`; a leading `v` is accepted. |
 | `--operator-version` | chart version | Operator image version checked against the chart and server manifest. When supplied alone, it selects the matching chart version too. |
 | `--operator-chart-repository` | CR mirror or public W&B | OCI repository containing the operator chart. |
+| `--moco-enabled` | `true` | Effective `moco.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
+| `--redis-operator-enabled` | `true` | Effective `redis-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
+| `--seaweedfs-operator-enabled` | `true` | Effective `seaweedfs-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
 | `--verbose` | `false` | Print actionable warnings, notices and failure explanations after the preflight summary. |
 
-Like `wsm preflight`, it exits non-zero when a preflight check fails or is unknown; pass `--skip-preflight` to only produce the conversion. The release flags select the chart and operator versions checked against the converted CR. Use `--verbose` to display actionable compatibility warnings.
+Like `wsm preflight`, it exits non-zero when a preflight check fails or is unknown; pass `--skip-preflight` to only produce the conversion. The release flags select the chart and operator versions checked against the converted CR. Pass the optional-component flags with the effective operator chart values so the converted CR is checked against the deployment configuration. Use `--verbose` to display actionable compatibility and consistency details.
 
 ## Flag Precedence
 

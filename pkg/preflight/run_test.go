@@ -322,6 +322,167 @@ func TestExecuteChecksPassesReleaseAndObjectStoreOptions(t *testing.T) {
 	}
 }
 
+func TestExecuteChecksPassesOptionalComponentConfig(t *testing.T) {
+	components := &operatorPreflight.OptionalComponentConfig{
+		MOCOEnabled:              true,
+		RedisOperatorEnabled:     false,
+		SeaweedFSOperatorEnabled: true,
+	}
+	check := operatorPreflight.Check{
+		Name:         "componentConfig",
+		Type:         operatorPreflight.TypeStatic,
+		ResourceReqs: []operatorPreflight.ResourceReq{operatorPreflight.ReqReadOnly},
+		NewSpec:      func() any { return &map[string]any{} },
+		Run: func(_ context.Context, _ any, env operatorPreflight.Env) operatorPreflight.Result {
+			if env.OptionalComponents != components {
+				return operatorPreflight.Result{
+					Check: "componentConfig", Outcome: operatorPreflight.OutcomeFail,
+					Message: "optional component config was not passed through",
+				}
+			}
+			return operatorPreflight.Result{Check: "componentConfig", Outcome: operatorPreflight.OutcomePass}
+		},
+	}
+	plan := []PlannedRun{{Check: check, FieldPath: "spec", value: map[string]any{}}}
+	runs := ExecuteChecks(context.Background(), &unstructured.Unstructured{}, plan,
+		ExecOptions{OptionalComponents: components})
+	if len(runs) != 1 || runs[0].Result.Outcome != operatorPreflight.OutcomePass {
+		t.Fatalf("runs = %+v, want one passing result", runs)
+	}
+}
+
+func TestMissingDefaultBackendResult(t *testing.T) {
+	tests := []struct {
+		name    string
+		check   string
+		spec    v2.WeightsAndBiasesSpec
+		service string
+	}{
+		{
+			name:  "mysql",
+			check: operatorPreflight.MysqlBackendSelectionCheck,
+			spec: v2.WeightsAndBiasesSpec{MySQL: map[string]v2.MySQLSpec{
+				"primary": {},
+			}},
+			service: "spec.mysql",
+		},
+		{
+			name:  "redis",
+			check: operatorPreflight.RedisBackendSelectionCheck,
+			spec: v2.WeightsAndBiasesSpec{Redis: map[string]v2.RedisSpec{
+				"cache": {},
+			}},
+			service: "spec.redis",
+		},
+		{
+			name:  "object store",
+			check: operatorPreflight.ObjectStoreBackendSelectionCheck,
+			spec: v2.WeightsAndBiasesSpec{ObjectStore: map[string]v2.ObjectStoreSpec{
+				"files": {},
+			}},
+			service: "spec.objectStore",
+		},
+		{
+			name:  "clickhouse",
+			check: operatorPreflight.ClickHouseBackendSelectionCheck,
+			spec: v2.WeightsAndBiasesSpec{ClickHouse: map[string]v2.ClickHouseSpec{
+				"analytics": {},
+			}},
+			service: "spec.clickhouse",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, invalid := missingDefaultBackendResult(tt.check, &tt.spec)
+			if !invalid {
+				t.Fatal("missing default instance was accepted")
+			}
+			if result.Check != tt.check || result.Outcome != operatorPreflight.OutcomeFail {
+				t.Fatalf("result = %+v, want failed %s", result, tt.check)
+			}
+			if !strings.Contains(result.Message, tt.service) || !strings.Contains(result.Message, v2.DefaultInstanceName) {
+				t.Errorf("message = %q, want service and default instance", result.Message)
+			}
+		})
+	}
+}
+
+func TestMissingDefaultBackendResultAllowsEmptyAndDefaultMaps(t *testing.T) {
+	tests := []struct {
+		name  string
+		check string
+		spec  v2.WeightsAndBiasesSpec
+	}{
+		{name: "empty mysql", check: operatorPreflight.MysqlBackendSelectionCheck},
+		{
+			name:  "default mysql",
+			check: operatorPreflight.MysqlBackendSelectionCheck,
+			spec: v2.WeightsAndBiasesSpec{MySQL: map[string]v2.MySQLSpec{
+				v2.DefaultInstanceName: {},
+			}},
+		},
+		{
+			name:  "default redis",
+			check: operatorPreflight.RedisBackendSelectionCheck,
+			spec: v2.WeightsAndBiasesSpec{Redis: map[string]v2.RedisSpec{
+				v2.DefaultInstanceName: {},
+			}},
+		},
+		{
+			name:  "default object store",
+			check: operatorPreflight.ObjectStoreBackendSelectionCheck,
+			spec: v2.WeightsAndBiasesSpec{ObjectStore: map[string]v2.ObjectStoreSpec{
+				v2.DefaultInstanceName: {},
+			}},
+		},
+		{
+			name:  "default clickhouse",
+			check: operatorPreflight.ClickHouseBackendSelectionCheck,
+			spec: v2.WeightsAndBiasesSpec{ClickHouse: map[string]v2.ClickHouseSpec{
+				v2.DefaultInstanceName: {},
+			}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if result, invalid := missingDefaultBackendResult(tt.check, &tt.spec); invalid {
+				t.Fatalf("valid backend map rejected: %+v", result)
+			}
+		})
+	}
+}
+
+func TestExecuteChecksRejectsMissingDefaultBeforeSelectionCheck(t *testing.T) {
+	ran := false
+	check := operatorPreflight.Check{
+		Name:         operatorPreflight.MysqlBackendSelectionCheck,
+		Type:         operatorPreflight.TypeStatic,
+		ResourceReqs: []operatorPreflight.ResourceReq{operatorPreflight.ReqReadOnly},
+		NewSpec:      func() any { return &v2.WeightsAndBiasesSpec{} },
+		Run: func(context.Context, any, operatorPreflight.Env) operatorPreflight.Result {
+			ran = true
+			return operatorPreflight.NewResult(operatorPreflight.MysqlBackendSelectionCheck, operatorPreflight.OutcomePass, "")
+		},
+	}
+	plan := []PlannedRun{{
+		Check:     check,
+		FieldPath: "spec",
+		value: map[string]any{"mysql": map[string]any{
+			"primary": map[string]any{},
+		}},
+	}}
+
+	runs := ExecuteChecks(context.Background(), &unstructured.Unstructured{}, plan, ExecOptions{Offline: true})
+	if ran {
+		t.Fatal("operator selection check ran before WSM rejected the missing default instance")
+	}
+	if len(runs) != 1 || runs[0].Result.Outcome != operatorPreflight.OutcomeFail {
+		t.Fatalf("runs = %+v, want one failed result", runs)
+	}
+}
+
 func TestRequiringConfirmation(t *testing.T) {
 	var ran []string
 	create := fakeCheck("createsPods", operatorPreflight.TypeConnection, &ran, operatorPreflight.ReqReadWrite, operatorPreflight.ReqResourceCreate)

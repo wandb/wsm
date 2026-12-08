@@ -33,6 +33,7 @@ func PreflightCmd() *cobra.Command {
 		offline               bool
 		releaseCompatibility  preflightReleaseFlags
 		objectStoreWriteProbe bool
+		optionalComponents    optionalComponentFlags
 		verbose               bool
 	)
 
@@ -83,6 +84,7 @@ func PreflightCmd() *cobra.Command {
 			opts := releaseCompatibility.execOptions(cmd)
 			opts.Offline = offline
 			opts.ObjectStoreWriteProbe = objectStoreWriteProbe
+			opts.OptionalComponents = optionalComponents.config()
 			runs, err := runPreflight(cmd.Context(), cr, opts)
 			if err != nil {
 				return err
@@ -103,6 +105,7 @@ func PreflightCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&offline, "offline", false, "Don't contact the cluster: skip cluster checks and don't read Secrets; static and connection checks still run")
 	releaseCompatibility.addFlags(cmd)
 	cmd.Flags().BoolVar(&objectStoreWriteProbe, "object-store-write-probe", false, "Run the optional external object-store write/read/delete probe")
+	optionalComponents.addFlags(cmd)
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Print actionable warnings, notices, and failure explanations after the summary")
 
 	return cmd
@@ -153,6 +156,29 @@ func preflightWSMVersion(raw string) string {
 		return "dev"
 	}
 	return raw
+}
+
+// optionalComponentFlags captures the effective Helm settings needed by
+// optionalComponentConsistencyCheck. Both preflight entry points use the same
+// flag definitions so standalone and conversion checks evaluate the same input.
+type optionalComponentFlags struct {
+	mocoEnabled    bool
+	redisEnabled   bool
+	seaweedEnabled bool
+}
+
+func (f *optionalComponentFlags) addFlags(cmd *cobra.Command) {
+	cmd.Flags().BoolVar(&f.mocoEnabled, "moco-enabled", true, "Effective moco.enabled Helm value used by optional-component consistency checks")
+	cmd.Flags().BoolVar(&f.redisEnabled, "redis-operator-enabled", true, "Effective redis-operator.enabled Helm value used by optional-component consistency checks")
+	cmd.Flags().BoolVar(&f.seaweedEnabled, "seaweedfs-operator-enabled", true, "Effective seaweedfs-operator.enabled Helm value used by optional-component consistency checks")
+}
+
+func (f optionalComponentFlags) config() *operatorPreflight.OptionalComponentConfig {
+	return &operatorPreflight.OptionalComponentConfig{
+		MOCOEnabled:              f.mocoEnabled,
+		RedisOperatorEnabled:     f.redisEnabled,
+		SeaweedFSOperatorEnabled: f.seaweedEnabled,
+	}
 }
 
 // runPreflight asks once for all checks that create resources. Declining skips

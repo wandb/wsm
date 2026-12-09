@@ -16,6 +16,7 @@ import (
 	"github.com/wandb/wsm/pkg/kubectl"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	"oras.land/oras-go/v2/registry/remote/credentials"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -77,6 +78,9 @@ type ExecOptions struct {
 	// Set it to pin the run to one cluster; nil builds one from wsm's kubectl
 	// config, i.e. whatever context wsm currently targets.
 	Client client.Client
+	// Discovery answers server-version and served-API checks. Nil builds one from
+	// wsm's kubectl config when the plan has a cluster check to run.
+	Discovery preflight.KubernetesDiscovery
 }
 
 // PlanChecks lists every registered check whose CRField is present in cr without
@@ -167,6 +171,7 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		OptionalComponents: opts.OptionalComponents,
 	}
 	skip := skipList(cr)
+	env.Discovery = opts.Discovery
 	switch {
 	case opts.Client != nil:
 		env.Reader = opts.Client
@@ -185,6 +190,12 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		}
 		// Left nil on error: checks that read objects then report skipped instead of aborting the run.
 		if cfg, err := kubectl.GetConfig(); err == nil {
+			// Left nil on error: discovery checks then report unknown.
+			if env.Discovery == nil {
+				if dc, err := discovery.NewDiscoveryClientForConfig(cfg); err == nil {
+					env.Discovery = dc
+				}
+			}
 			if c, err := client.New(cfg, client.Options{}); err == nil {
 				env.Reader = c
 				// Safe to hand out: runPreflight already got confirmation for resourceCreate checks.

@@ -241,17 +241,19 @@ wsm download --platform linux/amd64
 
 ```bash
 make build   # build ./wsm
+make test    # run unit tests with the build's Go tags
 make lint    # go vet + golangci-lint
 make fmt     # gofmt (CI fails if this leaves a diff)
 ```
 
-Unit tests live next to the code (`*_test.go`); run them with `go test ./...`.
-CI (`.github/workflows/checks.yaml`) runs build, lint, format, and `go mod tidy`
-checks, but not the tests yet. `.github/workflows/pr-checks.yml`
-additionally gates every PR on a Conventional-Commit title/commits, a filled-in
-PR body (see [`.github/pull_request_template.md`](./.github/pull_request_template.md)),
-and exactly one `release:*` label. The `/ship` Claude Code skill drives
-branch → commit → PR so the result satisfies that gate.
+Unit tests live next to the code (`*_test.go`). CI runs `make test` alongside
+build, lint, format, and Go module checks. The PR checks require a Conventional
+Commit title, a completed PR template, and exactly one `release:*` label.
+[PR checks](./.github/workflows/pr-checks.yml) · [PR template](./.github/pull_request_template.md)
+
+Repository instructions are in [AGENTS.md](./AGENTS.md). Use
+[`$ship`](./.agents/skills/ship/SKILL.md) to create a branch, commit changes, or
+open or update a PR.
 
 ## Releasing
 

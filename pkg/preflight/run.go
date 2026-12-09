@@ -135,10 +135,10 @@ func willRun(c preflight.Check, opts ExecOptions) bool {
 }
 
 // plansClusterCheck avoids discovery (and a cluster connection) when no cluster
-// check will run.
-func plansClusterCheck(plan []PlannedRun, opts ExecOptions) bool {
+// check will run, including when every cluster check is in skipPreflights.
+func plansClusterCheck(plan []PlannedRun, opts ExecOptions, skip map[string]bool) bool {
 	for _, p := range plan {
-		if p.Check.Type == preflight.TypeCluster && willRun(p.Check, opts) {
+		if p.Check.Type == preflight.TypeCluster && !skip[p.Check.Name] && willRun(p.Check, opts) {
 			return true
 		}
 	}
@@ -173,6 +173,7 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 	if rawSpec, ok := cr.Object["spec"]; ok && decodeInto(rawSpec, &crSpec) == nil {
 		env.Wandb = &crSpec.Wandb
 	}
+	skip := skipList(cr)
 	switch {
 	case opts.Client != nil:
 		env.Reader = opts.Client
@@ -182,7 +183,7 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		if env.Mapper == nil {
 			env.Mapper = opts.Client.RESTMapper()
 		}
-	case plansClusterCheck(plan, opts):
+	case plansClusterCheck(plan, opts, skip):
 		// Left nil on error: cluster checks then report unknown instead of aborting the run.
 		if env.Mapper == nil {
 			if m, err := kubectl.RefreshRESTMapper(); err == nil {
@@ -199,10 +200,13 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		}
 	}
 	env.Namespace = cr.GetNamespace()
-	skip := skipList(cr)
 
 	runs := make([]CheckRun, 0, len(plan))
 	for _, p := range plan {
+		// Cancelled (e.g. Ctrl+C): don't start another check, possibly another probe pod.
+		if ctx.Err() != nil {
+			break
+		}
 		name := p.Check.Name
 		run := CheckRun{FieldPath: p.FieldPath}
 		switch spec := p.Check.NewSpec(); {
@@ -216,6 +220,8 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeUnknown, Message: fmt.Sprintf("cannot decode %s", p.FieldPath)}
 		default:
 			if result, invalid := missingDefaultBackendResult(name, spec); invalid {
+				run.Result = result
+			} else if result, podLocal := podLocalManifestResult(name, spec); podLocal {
 				run.Result = result
 			} else {
 				run.Result = p.Check.Run(ctx, spec, env)
@@ -268,6 +274,19 @@ func missingDefaultBackendResult(checkName string, spec any) (preflight.Result, 
 	}
 	return preflight.NewResult(checkName, preflight.OutcomeFail,
 		fmt.Sprintf("spec.%s must contain a %q instance when the map is non-empty", service, v2.DefaultInstanceName)), true
+}
+
+// podLocalManifestResult skips the server manifest check for a file:// repository.
+// That path is resolved inside the operator pod (the air-gapped setup mounts the
+// manifest there), so a lookup on this machine can't show the version is unpublished.
+func podLocalManifestResult(checkName string, spec any) (preflight.Result, bool) {
+	wandbSpec, ok := spec.(*v2.WeightsAndBiasesSpec)
+	if !ok || wandbSpec == nil || checkName != preflight.ServerManifestCheck ||
+		!strings.HasPrefix(wandbSpec.Wandb.ManifestRepository, "file:") {
+		return preflight.Result{}, false
+	}
+	return preflight.NewResult(checkName, preflight.OutcomeSkipped,
+		"notice: file:// manifest repositories are read inside the operator pod and can't be verified from this machine"), true
 }
 
 // RunChecks plans and runs every matching check that doesn't create resources. It never asks for confirmation, so

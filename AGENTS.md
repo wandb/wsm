@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Repository guidance for coding agents working on wsm.
 
 ## What this is
 
@@ -9,7 +9,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **v1 (`wsm deploy`, `wsm list`, `wsm download`, `wsm console`)** — legacy airgapped-friendly flow built around the deployer channel API and an untyped `WeightsAndBiases` CR (`apps.wandb.com/v1`). Helm v3, hand-rolled CR struct in `pkg/crd/weightsandbiases.go`.
 - **v2 (`wsm deploy-v2`, `wsm cluster`)** — the actively maintained surface. Imports the operator's typed Go API (`github.com/wandb/operator/api/v2`) and constructs `v2.WeightsAndBiases` directly. Helm v4 + OCI charts, installs cert-manager and nginx-gateway-fabric itself, can create Kind clusters in-process via `sigs.k8s.io/kind`.
 
-Recent PRs (#51, #58, #57) all extend the v2 surface; the v1 files have not been meaningfully edited in months. New work belongs on v2 unless explicitly maintaining airgapped v1 users.
+New work belongs on v2 unless explicitly maintaining airgapped v1 users. Standalone commands register with Cobra from their own files in `cmd/wsm`.
 
 Unit tests (`*_test.go`) exist in `cmd/wsm` and several `pkg/` packages; run them with `make test` (same build tags as `make build`). CI runs them in the `Test` job alongside build, lint, fmt, `go mod tidy`, and `go mod verify`.
 
@@ -19,6 +19,7 @@ User-facing docs live under `docs/` (getting-started, deployment per cloud, conf
 
 ```bash
 make build          # builds ./wsm from ./cmd/wsm
+make test           # runs the unit tests with the build's Go tags
 make fmt            # gofmt; CI fails if `git diff --exit-code` is dirty after
 make lint           # installs golangci-lint v2.15.0 then runs `go vet` + golangci-lint
 make lint-fix       # golangci-lint --fix
@@ -27,6 +28,8 @@ make safe-update-deps  # go get -u ./... && go mod tidy
 
 Go **1.27.4** is required (matches `go.mod` and CI). On macOS the Makefile sets `CGO_LDFLAGS=-Wl,-w` to suppress linker warnings from the `containers/image` dependency.
 
+`make build` and `make test` use `CGO_ENABLED=0` and the `containers_image_openpgp` tag. Use `GOWORK=off` to verify against the pinned dependencies when a local workspace is active. Registry transport tests open loopback listeners. The untagged `make lint` path uses gpgme, which CI installs.
+
 Two Helm SDKs are imported simultaneously by design:
 - `helm.sh/helm/v3` — used only by the legacy `pkg/helm` package serving v1 commands.
 - `helm.sh/helm/v4` — used by `pkg/operator` for everything v2 (OCI registry support, `WaitStrategy = "hookOnly"`, etc.).
@@ -34,42 +37,33 @@ Don't try to consolidate them without a migration plan.
 
 ## v2 CLI surface (the active one)
 
-All `deploy-v2` commands require `--context <kubeconfig-context>` and call `kubectl.SetContext` in `PersistentPreRunE`. The `pkg/kubectl` package keeps singleton clientsets behind `sync.Once`; `kubectl.ResetClients()` is required after switching context mid-process (used by `cluster list` to probe each kind cluster).
+Cluster-facing `deploy-v2` commands require `--context <kubeconfig-context>` and set it with `kubectl.SetContext` in `PersistentPreRunE`. `wandb list-versions` overrides that hook because it reads Docker Hub.
 
-- `wsm deploy-v2 operator` — installs cert-manager (OCI: `oci://quay.io/jetstack/charts/cert-manager`), nginx-gateway-fabric (OCI: `oci://ghcr.io/nginx/charts/nginx-gateway-fabric`), the wandb-operator (OCI: `oci://us-docker.pkg.dev/wandb-production/public/wandb/charts/operator`), and optionally a Kind cluster + the CR. Each install/upgrade is a `helm.sh/helm/v4` action with `WaitStrategy = "hookOnly"`, followed by an explicit `operator.WaitForX` poll.
-- `wsm deploy-v2 wandb deploy` — applies the `v2.WeightsAndBiases` CR via the dynamic client with SSA (`FieldManager: "wsm"`). Builds the CR from flags via `processWandbCR` in `cmd/wsm/deploy_v2.go:897`.
+- `wsm deploy-v2 operator` — installs cert-manager (OCI: `oci://quay.io/jetstack/charts/cert-manager`), nginx-gateway-fabric (OCI: `oci://ghcr.io/nginx/charts/nginx-gateway-fabric`), the wandb-operator (OCI: `oci://us-docker.pkg.dev/wandb-production/public/wandb/charts/operator`), and shared infrastructure including kube-state-metrics when enabled. Use `--setup-k8s-cluster` to create a Kind cluster and `--include-cr` to apply a W&B CR in the same invocation. Helm v4 actions use `WaitStrategy = "hookOnly"` with separate readiness checks.
+- `wsm deploy-v2 wandb deploy` — builds and applies the typed W&B instance CR after the operator is installed.
 - `wsm deploy-v2 wandb destroy` — deletes the CR.
 - `wsm deploy-v2 wandb get-ca-cert` — reads `<wandbName>-root-cert` secret and writes `ca.crt`/`tls.crt` data to a local file.
 - `wsm cluster create|destroy|list|cleanup` — Kind cluster lifecycle. `list` and `cleanup` rely on `kubectl.HasDeploymentMarker` (a ConfigMap-based marker written into namespaces by `wsm` so it knows what it owns).
 
+### Other v2 entry points
+
+- `wsm registry mirror|check|create-repos` shares `buildMirrorPlan` and `buildManagedImagePlan` in `cmd/wsm/registry_mirror.go`. Mirror copies the install artifacts. Check renders from the mirror, and ECR repo creation computes the destinations in advance. Keep their destination sets aligned when the artifact set changes. The deploy flags resolve mirrored charts and the W&B manifest. Managed data-plane images rely on each node's container-runtime mirror. [On-prem deployment](docs/deployment/on-prem.md)
+- `wsm set-version` and `wsm license set` update an existing instance. Trace them through their own command entry points before changing upgrade or license behavior.
+- `wsm telemetry` port-forwards to services selected by the installed observability mode. `wsm support-bundle` runs collection and storage operations with jobs derived from the operator's collector template. [Support bundles](docs/operations/support-bundles.md)
+- `wsm preflight` is currently hidden by `pkg/preflight.Available`. The implementation and its tests have build guards until the pinned operator exposes its preflight package.
+
 ### How v2 builds the CR
 
-The CR is a **typed struct from the operator repo**, not a `map[string]interface{}` or a hand-rolled mirror:
+`operator.DefaultWandbCR()` builds the template from the operator's `github.com/wandb/operator/api/v2` types. For a CR flag, start with `addWandbCRFlags`, `wandbCRFlagsFrom`, and `processWandbCR` in `cmd/wsm/deploy_v2.go`. Both `wandb deploy` and `operator --include-cr` use that path. Group new flags with `setFlagGroup` so grouped help shows them in the right place.
 
-```go
-import v2 "github.com/wandb/operator/api/v2"
-
-var wandbCR = &v2.WeightsAndBiases{
-    TypeMeta: metav1.TypeMeta{APIVersion: "apps.wandb.com/v2", Kind: "WeightsAndBiases"},
-    Spec: v2.WeightsAndBiasesSpec{
-        Wandb:       v2.WandbAppSpec{Hostname: "http://localhost:8080", ...},
-        MySQL:       v2.MySQLSpec{ManagedMysql: &v2.ManagedMysqlSpec{...}},
-        Redis:       v2.RedisSpec{ManagedRedis: &v2.ManagedRedisSpec{...}},
-        Kafka:       v2.KafkaSpec{ManagedKafka: &v2.ManagedKafkaSpec{...}},
-        ObjectStore: v2.ObjectStoreSpec{ManagedObjectStore: &v2.ManagedObjectStoreSpec{...}},
-        ClickHouse:  v2.ClickHouseSpec{ManagedClickHouse: &v2.ManagedClickHouseSpec{...}},
-    },
-}
-```
-
-This is the single most important architectural fact about v2. The implication is the maintenance workflow: when the operator changes its CR shape upstream, `go get github.com/wandb/operator@<new>` + `go build` reports every stale construction in `deploy_v2.go` as a compile error. PR #58's diff is essentially a mechanical rename across these typed fields (e.g. `WBMySQLSpec` → `MySQLSpec`, plus a new `ManagedMysqlSpec` nesting).
+The deployment precedence is `--cr-set` → explicit flags → `--cr-file` → defaults. Preserve YAML values when their corresponding flags are omitted. `pkg/operator.ApplyCR` converts the typed CR to an unstructured object, clears operator-owned status and known incompatible empty fields, then applies `--cr-set` overrides before server-side apply with field manager `wsm`. Verify both compilation against the Go API and acceptance by the matching deployed CRD when updating the operator dependency.
 
 ### Hand-bumped per release
 
 Constants in `cmd/wsm/deploy_v2.go` need updating each W&B/operator release. The two W&B server-version knobs sit together in one commented `const` block near the top of the file (search `W&B server version policy`):
 - `defaultWandbVersion` (currently `"0.86.0"`) — used when `--wandb-version` is unset.
 - `minWandbVersion` (currently `"0.80.0"`) — the oldest server wsm will deploy; a resolved version below it (via `--wandb-version`, `--cr-file`, or `--cr-set spec.wandb.version`) is rejected up front by `validateWandbVersion`. Raise it when dropping support for old servers.
-- The default of `--operator-chart-version` flag (currently `"2.0.0-beta.10"`).
+- `defaultOperatorChartVersion` (currently `"2.0.0-beta.10"`) is shared by the operator deploy and registry commands. The Go module pin and OCI chart can change independently. Verify that the chart, CRDs, and controller image match the target API before updating the default.
 
 cert-manager (`v1.20.3`), nginx-gateway-fabric (`2.9.0`) and the Gateway API release it requires (`GatewayAPIVersion`, `v1.7.0`) are pinned as constants in `pkg/operator/operator.go`. Bump `GatewayAPIVersion` with `NginxGatewayVersion` from the COMPATIBILITY section of the nginx-gateway-fabric release notes; the Gateway API CRD URL is derived from it. Also update `gatewayAPIStandardCRDs` to the CRD names in that release's `standard-install.yaml`; wsm rejects a bundle that is missing any of them.
 
@@ -84,11 +78,11 @@ v1 architecture is unchanged from before the v2 work — the orchestration trian
 
 ## Package layout (non-obvious bits)
 
-- `cmd/wsm/deploy_v2.go` (~1.3k lines) — all v2 commands, the typed CR template, flag plumbing, and Kind cluster helpers in one file. Look here first for v2 questions.
-- `pkg/operator/operator.go` (~900 lines) — Helm v4 wrappers for installing/uninstalling/waiting on cert-manager, nginx-gateway-fabric, wandb-operator; SSA `ApplyCR` / `DeleteCR` / `ListCRs` against the `apps.wandb.com/v2` GVR; readiness polls. `WaitForOperator` waits for `wandb-operator-mutating-webhook-configuration` to get a non-empty CA bundle injected before considering the operator ready.
+- `cmd/wsm/deploy_v2.go` — v2 deploy and cluster command wiring, the shared CR flag plumbing, and Kind cluster helpers.
+- `pkg/operator/operator.go` — Helm v4 installation, cleanup, and readiness helpers. `ApplyCR`, `DeleteCR`, and `ListCRs` target the `apps.wandb.com/v2` GVR. `WaitForOperator` waits for `wandb-operator-mutating-webhook-configuration` to get a non-empty CA bundle injected before considering the operator ready.
 - `pkg/kind/kind.go` — wraps `sigs.k8s.io/kind` to create/delete clusters in-process. Used by `wsm cluster` and by `--setup-k8s-cluster` in `deploy-v2 operator`.
 - `pkg/kubectl/kubectl.go` — context-aware singleton client. `SetContext` + `ResetClients` are the API for switching kubeconfig context mid-process. Also hosts SSA helpers `ApplyUnstructured`, `ApplyCertificate`, `ApplyIssuer`, `ApplyClusterIssuer`, `ApplyIngressClass`, `ApplyStorageClass`, and the deployment-marker ConfigMap helpers (`CreateDeploymentMarker`, `HasDeploymentMarker`, `FindNamespacesWithMarker`, `DeleteDeploymentMarker`) that track what `wsm` owns.
-- `pkg/observability/supportbundle` — backs `wsm support-bundle`. Creates collection Jobs from the operator's suspended collector CronJob (named in `status.supportBundle.cronJob`), like `kubectl create job --from`; the Job name is the bundle ID. `list`/`retrieve`/`delete` copy the same CronJob into a one-off manager Job that sleeps and exec `bundle-manager` in it (`pkg/kubectl/exec.go`); manager Jobs use `app.kubernetes.io/component=support-bundle-manager`, never the operator's component label, or they'd count as collections. `CollectOptions` (today just `Preset`, mirroring the operator's collection ConfigMap keys; `full` only) is where future knobs like lookback windows go. `pkg/observability/telemetry` holds the observability chart values.
+- `pkg/observability/supportbundle` — backs `wsm support-bundle`. Collection Jobs use the suspended CronJob in `status.supportBundle.cronJob` as a template. The Job name is the bundle ID. `list`, `retrieve`, and `delete` copy the same template into a short-lived Job and exec `bundle-manager` in it. The label `app.kubernetes.io/component=support-bundle-manager` keeps these manager Jobs out of collection results. The management Job keeps the collector's ServiceAccount and bucket credentials. The CLI uses kubeconfig credentials for Kubernetes API calls and streams downloads over exec. `pkg/observability/telemetry` holds the observability chart values and service catalog.
 - `pkg/helm` (v1 only) — wraps Helm SDK v3. `GetRuntimeObjects` does a client-only dry-run install to render manifests; `ExtractImages` walks the rendered Deployment/StatefulSet/DaemonSet/Job/CronJob/etc. to enumerate container images. This is what `list`/`download` depend on — only those workload kinds are inspected.
 - `pkg/helm/values` (v1 only) — `Values` is `map[string]interface{}` with dot-path `GetValue`/`SetValue`/`Merge`/`Coalesce`/`AddHelmValue` helpers. User-supplied values from `--values` files are merged under `wandb:` (chart values) or `operator:` (operator-chart values).
 - `pkg/crd/weightsandbiases.go` (v1 only) — hand-rolled v1 CR struct + dynamic-client SSA with `FieldManager: "wandb-controller-manager"`. v2 does not use this; v2's CR comes from the imported operator types and is applied via `pkg/operator.ApplyCR` with `FieldManager: "wsm"`.
@@ -97,14 +91,10 @@ v1 architecture is unchanged from before the v2 work — the orchestration trian
 
 ## Updating wsm when the operator changes
 
-Two skills, used together:
+- **[`audit-operator-diff`](.agents/skills/audit-operator-diff/SKILL.md)** compares the committed operator pin with a published ref or the operator checkout selected by `go.work`. It records findings and the approved fix list in `.agents/audit-report.md`.
+- **[`sync-operator`](.agents/skills/sync-operator/SKILL.md)** runs the audit, applies approved fixes, and verifies the result. Use `$sync-operator local` to build against the active workspace or `$sync-operator <ref>` to pin a published version. Published-ref verification can use Kind with a running container runtime.
 
-- **`audit-operator-diff`** (`.claude/skills/audit-operator-diff/SKILL.md`) — read-only audit between two operator refs. Produces `.claude/audit-report.md` with categorized findings (🔍 Pre-flight, 🚫 Breaks, ⚠️ Mismatches, ➕ Missing capabilities, ℹ️ Internal-only) and a user-approved fix list. Use independently for code review / release planning.
-- **`sync-operator`** (`.claude/skills/sync-operator/SKILL.md`) — invokes `audit-operator-diff` first, then bumps `go.mod`, applies the approved fix list, updates docs, and smoke-tests on Kind.
-
-Typical flow: `/sync-operator` → audit runs → user approves fixes → sync applies them → verify. Both skills require a local clone of `github.com/wandb/operator` (typically at `../operator`) and OrbStack running for the smoke-test stage.
-
-For the rare case where v1 needs an edit, the skill defers to the v1 update playbook below — v1 is otherwise frozen.
+Use [`ship`](.agents/skills/ship/SKILL.md) for Conventional Commits, PR presentation, and the release label. For legacy installations, use the v1 update playbook below.
 
 ### v1 update playbook (legacy)
 

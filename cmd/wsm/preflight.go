@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/spf13/cobra"
@@ -203,7 +206,15 @@ func runPreflight(ctx context.Context, cr *unstructured.Unstructured, opts prefl
 		fmt.Println()
 	}
 
-	return preflight.ExecuteChecks(ctx, cr, plan, opts), nil
+	// Installed after the prompt so Ctrl+C at "Run them?" still exits. Cancelling ctx
+	// lets a running probe pod's deferred delete run before we return.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	runs := preflight.ExecuteChecks(ctx, cr, plan, opts)
+	if ctx.Err() != nil {
+		return nil, errors.New("preflight interrupted")
+	}
+	return runs, nil
 }
 
 func joinResourceReqs(reqs []operatorPreflight.ResourceReq) string {

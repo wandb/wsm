@@ -66,14 +66,28 @@ type ExecOptions struct {
 	// plan has a cluster check to run.
 	Mapper meta.RESTMapper
 	// OperatorVersion is compared against the server manifest's
-	// requiredOperatorVersion; empty skips the comparison.
+	// requiredOperatorVersion and against OperatorChartVersion.
 	OperatorVersion string
+	// OperatorChartVersion is the Helm chart release whose OCI tag is checked.
+	OperatorChartVersion string
+	// OperatorChartRepository overrides the chart OCI repository. Empty lets the
+	// operator check derive a mirror from spec.global.imageRegistry or use public W&B.
+	OperatorChartRepository string
+	// OperatorChartPlainHTTP uses plain HTTP for the operator-chart lookup only;
+	// the server-manifest registry keeps the transport set by RegistryAuth.
+	OperatorChartPlainHTTP bool
+	// WSMVersion is compared with the selected operator chart. The CLI supplies
+	// its build-stamped version automatically.
+	WSMVersion string
 	// RegistryAuth pulls the server manifest from a private registry; nil pulls
 	// anonymously.
 	RegistryAuth *manifest.RegistryAuth
 	// OptionalComponents contains the effective Helm values for optional bundled
 	// operators. Nil makes the operator's consistency check report skipped.
 	OptionalComponents *preflight.OptionalComponentConfig
+	// ObjectStoreWriteProbe opts external object-store checks into a temporary
+	// write/read/delete cycle. False keeps them read-only.
+	ObjectStoreWriteProbe bool
 	// Client reads cluster objects for TypeCluster checks and creates probe pods.
 	// Set it to pin the run to one cluster; nil builds one from wsm's kubectl
 	// config, i.e. whatever context wsm currently targets.
@@ -81,6 +95,12 @@ type ExecOptions struct {
 	// Discovery answers server-version and served-API checks. Nil builds one from
 	// wsm's kubectl config when the plan has a cluster check to run.
 	Discovery preflight.KubernetesDiscovery
+	// LegacyCRTakeoverAcknowledged records that the user accepted immediate
+	// conversion and takeover of an existing v1 CR.
+	LegacyCRTakeoverAcknowledged bool
+	// HelmApplyMode describes the installed operator Helm release and how wsm
+	// will upgrade it. Nil makes helmApplyModeCheck report skipped.
+	HelmApplyMode *preflight.HelmApplyModeContext
 }
 
 // PlanChecks lists every registered check whose CRField is present in cr without
@@ -164,14 +184,25 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		resolve = SecretResolver(cr.GetNamespace())
 	}
 	env := preflight.Env{
-		Resolve:            resolve,
-		Mapper:             opts.Mapper,
-		OperatorVersion:    opts.OperatorVersion,
-		RegistryAuth:       opts.RegistryAuth,
-		OptionalComponents: opts.OptionalComponents,
+		Resolve:                 resolve,
+		Mapper:                  opts.Mapper,
+		OperatorVersion:         opts.OperatorVersion,
+		OperatorChartVersion:    opts.OperatorChartVersion,
+		OperatorChartRepository: opts.OperatorChartRepository,
+		OperatorChartPlainHTTP:  opts.OperatorChartPlainHTTP,
+		WSMVersion:              opts.WSMVersion,
+		RegistryAuth:            opts.RegistryAuth,
+		OptionalComponents:      opts.OptionalComponents,
+		ObjectStoreWriteProbe:   opts.ObjectStoreWriteProbe,
+	}
+	var crSpec v2.WeightsAndBiasesSpec
+	if rawSpec, ok := cr.Object["spec"]; ok && decodeInto(rawSpec, &crSpec) == nil {
+		env.Wandb = &crSpec.Wandb
 	}
 	skip := skipList(cr)
 	env.Discovery = opts.Discovery
+	env.LegacyCRTakeoverAcknowledged = opts.LegacyCRTakeoverAcknowledged
+	env.HelmApplyMode = opts.HelmApplyMode
 	switch {
 	case opts.Client != nil:
 		env.Reader = opts.Client
@@ -432,7 +463,20 @@ func decodeInto(value, spec any) error {
 // RequiringConfirmation and ExecuteChecks use it so a skipped check is never
 // confirmed nor run.
 func skipList(cr *unstructured.Unstructured) map[string]bool {
-	return preflight.ParseSkipList(cr.GetAnnotations()[preflight.SkipPreflightsAnnotation])
+	skip := preflight.ParseSkipList(cr.GetAnnotations()[preflight.SkipPreflightsAnnotation])
+	// The operator replaced the original combined ClickHouse and object-store
+	// checks with explicit variants. Preserve the retired names as aliases so an
+	// existing skipPreflights annotation behaves the same in WSM and reconcile.
+	if skip[preflight.ExternalClickHouseCheck] {
+		skip[preflight.ExternalClickHouseNonReplicatedCheck] = true
+		skip[preflight.ExternalClickHouseReplicatedCheck] = true
+	}
+	if skip[preflight.ExternalObjectStoreCheck] {
+		skip[preflight.ExternalObjectStoreS3Check] = true
+		skip[preflight.ExternalObjectStoreGCSCheck] = true
+		skip[preflight.ExternalObjectStoreAzureCheck] = true
+	}
+	return skip
 }
 
 // collapse lets a passing check stand in for an unreachable failure of a check it covers on the same FieldPath.

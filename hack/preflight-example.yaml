@@ -4,7 +4,7 @@ metadata:
   name: wandb-preflight
   namespace: wandb
   annotations:
-    skipPreflights: externalMysqlCheck,externalRedisCheck,externalClickHouseCheck,externalObjectStoreCheck,serverManifestCheck
+    skipPreflights: externalMysqlCheck,externalRedisCheck,externalClickHouseNonReplicatedCheck,externalClickHouseReplicatedCheck,externalObjectStoreS3Check,externalObjectStoreGCSCheck,externalObjectStoreAzureCheck,serverManifestCheck,releaseCompatibilityCheck
 spec:
   size: dev
   adminConsoleEnabled: false

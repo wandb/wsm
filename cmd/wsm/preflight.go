@@ -121,12 +121,14 @@ type preflightReleaseFlags struct {
 	operatorVersion         string
 	operatorChartVersion    string
 	operatorChartRepository string
+	operatorChartPlainHTTP  bool
 }
 
 func (f *preflightReleaseFlags) addFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.operatorVersion, "operator-version", "", "Operator image version; defaults to --operator-chart-version")
 	cmd.Flags().StringVar(&f.operatorChartVersion, "operator-chart-version", defaultOperatorChartVersion, "Operator chart version checked for release compatibility (a leading v is accepted)")
 	cmd.Flags().StringVar(&f.operatorChartRepository, "operator-chart-repository", "", "Operator chart OCI repository; defaults to the CR image-registry mirror or the public W&B repository")
+	cmd.Flags().BoolVar(&f.operatorChartPlainHTTP, "operator-chart-plain-http", false, "Use plain HTTP for the operator chart registry lookup only (e.g. a mirror populated with wsm registry mirror --plain-http)")
 }
 
 func (f preflightReleaseFlags) execOptions(cmd *cobra.Command) preflight.ExecOptions {
@@ -142,6 +144,7 @@ func (f preflightReleaseFlags) execOptions(cmd *cobra.Command) preflight.ExecOpt
 		OperatorVersion:         operatorVersion,
 		OperatorChartVersion:    chartVersion,
 		OperatorChartRepository: f.operatorChartRepository,
+		OperatorChartPlainHTTP:  f.operatorChartPlainHTTP,
 		WSMVersion:              preflightWSMVersion(version),
 		RegistryAuth:            preflight.DockerRegistryAuth(),
 	}

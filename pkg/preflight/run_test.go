@@ -3,7 +3,12 @@ package preflight
 import (
 	"context"
 	"errors"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	v2 "github.com/wandb/operator/api/v2"
@@ -296,6 +301,7 @@ func TestExecuteChecksPassesReleaseAndObjectStoreOptions(t *testing.T) {
 		Run: func(_ context.Context, _ any, env operatorPreflight.Env) operatorPreflight.Result {
 			if env.OperatorVersion != "2.0.0-beta.11" || env.OperatorChartVersion != "v2.0.0-beta.11" ||
 				env.OperatorChartRepository != "oci://registry.example.com/wandb/charts/operator" ||
+				env.OperatorChartPlainHTTP != true ||
 				env.WSMVersion != "v2.21.3" || !env.ObjectStoreWriteProbe || env.Wandb == nil ||
 				env.Wandb.Version != "0.86.2" {
 				return operatorPreflight.Result{
@@ -314,6 +320,7 @@ func TestExecuteChecksPassesReleaseAndObjectStoreOptions(t *testing.T) {
 		OperatorVersion:         "2.0.0-beta.11",
 		OperatorChartVersion:    "v2.0.0-beta.11",
 		OperatorChartRepository: "oci://registry.example.com/wandb/charts/operator",
+		OperatorChartPlainHTTP:  true,
 		WSMVersion:              "v2.21.3",
 		ObjectStoreWriteProbe:   true,
 	})
@@ -639,5 +646,47 @@ func TestCRNameValidationCheckSeesCRName(t *testing.T) {
 	runs := ExecuteChecks(context.Background(), cr, plan, ExecOptions{Offline: true})
 	if len(runs) != 1 || runs[0].Result.Outcome != operatorPreflight.OutcomePass {
 		t.Fatalf("runs = %+v, want crNameValidationCheck to pass", runs)
+	}
+}
+
+// The chart lookup must reach a plain-HTTP mirror only when OperatorChartPlainHTTP
+// is set; by default it stays on HTTPS and never gets an HTTP response.
+func TestReleaseCompatibilityOperatorChartPlainHTTP(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		plainHTTP bool
+		contacted bool
+	}{
+		{name: "HTTPS by default"},
+		{name: "plain HTTP when enabled", plainHTTP: true, contacted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				http.NotFound(w, r)
+			}))
+			server.Config.ErrorLog = log.New(io.Discard, "", 0)
+			server.Start()
+			defer server.Close()
+
+			spec := map[string]any{"wandb": map[string]any{"version": "0.86.2"}}
+			cr := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
+			check := operatorPreflight.Checks[operatorPreflight.ReleaseCompatibilityCheck]
+			plan := []PlannedRun{{Check: check, FieldPath: "spec", value: spec}}
+			runs := ExecuteChecks(context.Background(), cr, plan, ExecOptions{
+				Offline:                 true,
+				OperatorChartVersion:    "2.0.0-beta.10",
+				OperatorChartRepository: "oci://" + server.Listener.Addr().String() + "/wandb/charts/operator",
+				OperatorChartPlainHTTP:  tc.plainHTTP,
+				WSMVersion:              "dev",
+			})
+			if len(runs) != 1 || runs[0].Result.Outcome == operatorPreflight.OutcomePass {
+				t.Fatalf("runs = %+v, want one non-passing result for a missing chart", runs)
+			}
+			if got := requests.Load() > 0; got != tc.contacted {
+				t.Fatalf("HTTP registry contacted = %v, want %v (result: %s)", got, tc.contacted, runs[0].Result.Message)
+			}
+		})
 	}
 }

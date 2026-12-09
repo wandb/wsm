@@ -72,6 +72,9 @@ type ExecOptions struct {
 	// OperatorChartRepository overrides the chart OCI repository. Empty lets the
 	// operator check derive a mirror from spec.global.imageRegistry or use public W&B.
 	OperatorChartRepository string
+	// OperatorChartPlainHTTP uses plain HTTP for the operator-chart lookup only;
+	// the server-manifest registry keeps the transport set by RegistryAuth.
+	OperatorChartPlainHTTP bool
 	// WSMVersion is compared with the selected operator chart. The CLI supplies
 	// its build-stamped version automatically.
 	WSMVersion string
@@ -176,6 +179,7 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		OperatorVersion:         opts.OperatorVersion,
 		OperatorChartVersion:    opts.OperatorChartVersion,
 		OperatorChartRepository: opts.OperatorChartRepository,
+		OperatorChartPlainHTTP:  opts.OperatorChartPlainHTTP,
 		WSMVersion:              opts.WSMVersion,
 		RegistryAuth:            opts.RegistryAuth,
 		OptionalComponents:      opts.OptionalComponents,

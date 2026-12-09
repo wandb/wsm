@@ -93,11 +93,37 @@ func TestPreflightEntryPointsExposeReleaseFlags(t *testing.T) {
 			"operator-version",
 			"operator-chart-version",
 			"operator-chart-repository",
+			"operator-chart-plain-http",
 			"verbose",
 		} {
 			if command.Flags().Lookup(flagName) == nil {
 				t.Errorf("%s command does not define --%s", commandName, flagName)
 			}
 		}
+	}
+}
+
+func TestPreflightOperatorChartPlainHTTP(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{name: "defaults to HTTPS"},
+		{name: "flag enables plain HTTP", args: []string{"--operator-chart-plain-http"}, want: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var flags preflightReleaseFlags
+			cmd := &cobra.Command{Use: "test"}
+			flags.addFlags(cmd)
+			if err := cmd.ParseFlags(tt.args); err != nil {
+				t.Fatalf("ParseFlags: %v", err)
+			}
+			if got := flags.execOptions(cmd).OperatorChartPlainHTTP; got != tt.want {
+				t.Errorf("OperatorChartPlainHTTP = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

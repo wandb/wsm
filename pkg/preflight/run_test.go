@@ -428,3 +428,67 @@ func TestOfflineResolverRejectsSecretRefs(t *testing.T) {
 		t.Errorf("secret ref offline: err = %v, want ErrSecretUnavailable", err)
 	}
 }
+
+func TestPlansClusterCheckIgnoresSkippedChecks(t *testing.T) {
+	plan := []PlannedRun{{Check: operatorPreflight.Checks[operatorPreflight.ExternalMysqlInClusterCheck]}}
+	if !plansClusterCheck(plan, ExecOptions{}, nil) {
+		t.Fatal("cluster check not planned without a skip list")
+	}
+	skip := map[string]bool{operatorPreflight.ExternalMysqlInClusterCheck: true}
+	if plansClusterCheck(plan, ExecOptions{}, skip) {
+		t.Error("a cluster check listed in skipPreflights still triggers cluster discovery")
+	}
+}
+
+func TestPodLocalManifestResult(t *testing.T) {
+	spec := &v2.WeightsAndBiasesSpec{Wandb: v2.WandbAppSpec{ManifestRepository: "file:///manifests"}}
+	result, podLocal := podLocalManifestResult(operatorPreflight.ServerManifestCheck, spec)
+	if !podLocal || result.Outcome != operatorPreflight.OutcomeSkipped {
+		t.Fatalf("file:// repository = (%+v, %v), want skipped", result, podLocal)
+	}
+	if _, podLocal := podLocalManifestResult(operatorPreflight.MysqlBackendSelectionCheck, spec); podLocal {
+		t.Error("guard applied to a check other than the server manifest check")
+	}
+	oci := &v2.WeightsAndBiasesSpec{Wandb: v2.WandbAppSpec{ManifestRepository: "oci://registry.example.com/wandb/server-manifest"}}
+	if _, podLocal := podLocalManifestResult(operatorPreflight.ServerManifestCheck, oci); podLocal {
+		t.Error("guard applied to an oci:// repository")
+	}
+}
+
+func TestExecuteChecksStopsWhenCancelled(t *testing.T) {
+	cr := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps.wandb.com/v2",
+		"kind":       "WeightsAndBiases",
+		"metadata":   map[string]any{"name": "wandb", "namespace": "wandb"},
+		"spec":       map[string]any{"wandb": map[string]any{"version": "0.86.0"}},
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if runs := ExecuteChecks(ctx, cr, PlanChecks(cr), ExecOptions{Offline: true}); len(runs) != 0 {
+		t.Errorf("cancelled run started %d checks, want 0", len(runs))
+	}
+}
+
+// The in-cluster MySQL probe only proves the port is open, so it may stand in for
+// an unreachable failure but never for a rejected one (bad CA, wrong password).
+func TestCollapseKeepsRejectedFailures(t *testing.T) {
+	for _, tt := range []struct {
+		failure operatorPreflight.FailureKind
+		want    operatorPreflight.Outcome
+	}{
+		{operatorPreflight.FailureUnreachable, operatorPreflight.OutcomeSkipped},
+		{operatorPreflight.FailureRejected, operatorPreflight.OutcomeFail},
+	} {
+		runs := []CheckRun{
+			{FieldPath: "spec.mysql.default.externalMysql", Result: operatorPreflight.Result{
+				Check: operatorPreflight.ExternalMysqlCheck, Outcome: operatorPreflight.OutcomeFail, Failure: tt.failure,
+				Message: "tls: failed to verify certificate"}},
+			{FieldPath: "spec.mysql.default.externalMysql", Result: operatorPreflight.Result{
+				Check: operatorPreflight.ExternalMysqlInClusterCheck, Outcome: operatorPreflight.OutcomePass}},
+		}
+		collapse(runs)
+		if got := runs[0].Result.Outcome; got != tt.want {
+			t.Errorf("failure %q next to a passing in-cluster probe: outcome = %q, want %q", tt.failure, got, tt.want)
+		}
+	}
+}

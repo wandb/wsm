@@ -16,7 +16,7 @@ require (
 	github.com/pkg/errors v0.9.1
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
-	github.com/wandb/operator v1.22.1-0.20261207204550-67537c877bb6
+	github.com/wandb/operator v1.22.1-0.20261209192903-a34c21ad27dc
 	go.podman.io/image/v5 v5.42.1
 	gopkg.in/yaml.v3 v3.0.1
 	helm.sh/helm/v3 v3.22.1

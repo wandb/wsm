@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	apiv1 "github.com/wandb/operator/api/v1"
 	v2 "github.com/wandb/operator/api/v2"
 	preflight "github.com/wandb/operator/pkg/preflight"
 	"github.com/wandb/operator/pkg/wandb/manifest"
@@ -134,6 +135,17 @@ func plansClusterCheck(plan []PlannedRun, opts ExecOptions, skip map[string]bool
 	return false
 }
 
+// setCRIdentity fills the CR metadata fields the operator's reconciler passes to
+// every check, so metadata and migration checks see the CR being validated.
+func setCRIdentity(env *preflight.Env, cr *unstructured.Unstructured) {
+	annotations := cr.GetAnnotations()
+	env.CRName = cr.GetName()
+	env.CRUID = cr.GetUID()
+	env.Namespace = cr.GetNamespace()
+	env.ConvertedFromV1 = annotations[apiv1.V1ChartAnnotation] != "" && annotations[apiv1.V1ValuesAnnotation] != ""
+	env.LegacyV1ValuesJSON = annotations[apiv1.V1ValuesAnnotation]
+}
+
 // ExecuteChecks runs a plan from PlanChecks. Confirmation is the caller's job:
 // ExecuteChecks runs every check opts allows.
 func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []PlannedRun, opts ExecOptions) []CheckRun {
@@ -180,7 +192,7 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 			}
 		}
 	}
-	env.Namespace = cr.GetNamespace()
+	setCRIdentity(&env, cr)
 
 	runs := make([]CheckRun, 0, len(plan))
 	for _, p := range plan {
@@ -205,6 +217,7 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 			} else if result, podLocal := podLocalManifestResult(name, spec); podLocal {
 				run.Result = result
 			} else {
+				env.FieldPath = p.FieldPath
 				run.Result = p.Check.Run(ctx, spec, env)
 			}
 		}

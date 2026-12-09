@@ -1,9 +1,11 @@
 package main
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/spf13/cobra"
+	operatorPreflight "github.com/wandb/operator/pkg/preflight"
 )
 
 func TestPreflightWSMVersion(t *testing.T) {
@@ -94,6 +96,8 @@ func TestPreflightEntryPointsExposeReleaseFlags(t *testing.T) {
 			"operator-chart-version",
 			"operator-chart-repository",
 			"operator-chart-plain-http",
+			"operator-namespace",
+			"acknowledge-legacy-takeover",
 			"verbose",
 		} {
 			if command.Flags().Lookup(flagName) == nil {
@@ -123,6 +127,74 @@ func TestPreflightOperatorChartPlainHTTP(t *testing.T) {
 			}
 			if got := flags.execOptions(cmd).OperatorChartPlainHTTP; got != tt.want {
 				t.Errorf("OperatorChartPlainHTTP = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPreflightAcknowledgeLegacyTakeover(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{name: "not acknowledged by default"},
+		{name: "flag acknowledges takeover", args: []string{"--acknowledge-legacy-takeover"}, want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var flags preflightReleaseFlags
+			cmd := &cobra.Command{Use: "test"}
+			flags.addFlags(cmd)
+			if err := cmd.ParseFlags(tt.args); err != nil {
+				t.Fatalf("ParseFlags: %v", err)
+			}
+			if got := flags.execOptions(cmd).LegacyCRTakeoverAcknowledged; got != tt.want {
+				t.Errorf("LegacyCRTakeoverAcknowledged = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPreflightHelmApplyMode(t *testing.T) {
+	tests := []struct {
+		name        string
+		found       bool
+		applyMethod string
+		err         error
+		want        operatorPreflight.HelmApplyModeContext
+	}{
+		{
+			name: "fresh install",
+			want: operatorPreflight.HelmApplyModeContext{ReleaseName: "wandb-operator", ReleaseNamespace: "ops", UpgradeApplyMode: "auto", ForceConflicts: true},
+		},
+		{
+			name: "installed release", found: true, applyMethod: "ssa",
+			want: operatorPreflight.HelmApplyModeContext{ReleaseName: "wandb-operator", ReleaseNamespace: "ops", ReleaseFound: true, ReleaseApplyMethod: "ssa", UpgradeApplyMode: "auto", ForceConflicts: true},
+		},
+		{
+			name: "lookup failure", err: errors.New("forbidden"),
+			want: operatorPreflight.HelmApplyModeContext{ReleaseName: "wandb-operator", ReleaseNamespace: "ops", UpgradeApplyMode: "auto", ForceConflicts: true, ReleaseLookupFailure: "forbidden"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotNamespace string
+			original := operatorReleaseApplyMethod
+			operatorReleaseApplyMethod = func(namespace string) (bool, string, error) {
+				gotNamespace = namespace
+				return tt.found, tt.applyMethod, tt.err
+			}
+			t.Cleanup(func() { operatorReleaseApplyMethod = original })
+
+			var flags preflightReleaseFlags
+			cmd := &cobra.Command{Use: "test"}
+			flags.addFlags(cmd)
+			if err := cmd.ParseFlags([]string{"--operator-namespace", "ops"}); err != nil {
+				t.Fatalf("ParseFlags: %v", err)
+			}
+			got := flags.helmApplyMode()
+			if gotNamespace != "ops" || *got != tt.want {
+				t.Errorf("helmApplyMode() = %+v (namespace %q), want %+v", *got, gotNamespace, tt.want)
 			}
 		})
 	}

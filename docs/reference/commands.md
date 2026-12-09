@@ -990,6 +990,8 @@ Access is one or more of `readOnly`, `readWrite` and `resourceCreate`. The check
 | `--operator-version` | chart version | Operator image version checked against the chart and server manifest. When supplied without `--operator-chart-version`, it selects the matching chart version too. |
 | `--operator-chart-repository` | CR mirror or public W&B | OCI repository containing the operator chart. |
 | `--operator-chart-plain-http` | `false` | Use plain HTTP for the operator chart lookup only, for a local mirror populated with `wsm registry mirror --plain-http`. The server-manifest registry keeps HTTPS. |
+| `--operator-namespace` | `wandb-operators` | Namespace of the installed `wandb-operator` Helm release. `helmApplyModeCheck` compares its stored apply method with how wsm upgrades it. |
+| `--acknowledge-legacy-takeover` | `false` | Acknowledge that an existing `apps.wandb.com/v1` CR is converted and taken over immediately when the v2 operator is installed. Without it, `legacyCRTakeoverCheck` fails when a v1 CR is found. |
 | `--object-store-write-probe` | `false` | Opt external object-store checks into a write/read/delete probe. |
 | `--moco-enabled` | `true` | Effective `moco.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
 | `--redis-operator-enabled` | `true` | Effective `redis-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
@@ -1039,6 +1041,8 @@ wsm convert-v2 [--context <kubeconfig-context>] [flags]
 | `--operator-version` | chart version | Operator image version checked against the chart and server manifest. When supplied alone, it selects the matching chart version too. |
 | `--operator-chart-repository` | CR mirror or public W&B | OCI repository containing the operator chart. |
 | `--operator-chart-plain-http` | `false` | Use plain HTTP for the operator chart lookup only, for a local mirror populated with `wsm registry mirror --plain-http`. The server-manifest registry keeps HTTPS. |
+| `--operator-namespace` | `wandb-operators` | Namespace of the installed `wandb-operator` Helm release. `helmApplyModeCheck` compares its stored apply method with how wsm upgrades it. |
+| `--acknowledge-legacy-takeover` | `false` | Acknowledge that an existing `apps.wandb.com/v1` CR is converted and taken over immediately when the v2 operator is installed. Without it, `legacyCRTakeoverCheck` fails when a v1 CR is found. |
 | `--moco-enabled` | `true` | Effective `moco.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
 | `--redis-operator-enabled` | `true` | Effective `redis-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
 | `--seaweedfs-operator-enabled` | `true` | Effective `seaweedfs-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |

@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	operatorPreflight "github.com/wandb/operator/pkg/preflight"
 	"github.com/wandb/wsm/pkg/kubectl"
+	"github.com/wandb/wsm/pkg/operator"
 	"github.com/wandb/wsm/pkg/preflight"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -86,6 +87,9 @@ func PreflightCmd() *cobra.Command {
 			}
 			opts := releaseCompatibility.execOptions(cmd)
 			opts.Offline = offline
+			if !offline {
+				opts.HelmApplyMode = releaseCompatibility.helmApplyMode()
+			}
 			opts.ObjectStoreWriteProbe = objectStoreWriteProbe
 			opts.OptionalComponents = optionalComponents.config()
 			runs, err := runPreflight(cmd.Context(), cr, opts)
@@ -122,6 +126,8 @@ type preflightReleaseFlags struct {
 	operatorChartVersion    string
 	operatorChartRepository string
 	operatorChartPlainHTTP  bool
+	operatorNamespace       string
+	acknowledgeTakeover     bool
 }
 
 func (f *preflightReleaseFlags) addFlags(cmd *cobra.Command) {
@@ -129,6 +135,8 @@ func (f *preflightReleaseFlags) addFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.operatorChartVersion, "operator-chart-version", defaultOperatorChartVersion, "Operator chart version checked for release compatibility (a leading v is accepted)")
 	cmd.Flags().StringVar(&f.operatorChartRepository, "operator-chart-repository", "", "Operator chart OCI repository; defaults to the CR image-registry mirror or the public W&B repository")
 	cmd.Flags().BoolVar(&f.operatorChartPlainHTTP, "operator-chart-plain-http", false, "Use plain HTTP for the operator chart registry lookup only (e.g. a mirror populated with wsm registry mirror --plain-http)")
+	cmd.Flags().StringVar(&f.operatorNamespace, "operator-namespace", "wandb-operators", "Namespace of the installed operator Helm release, checked by helmApplyModeCheck")
+	cmd.Flags().BoolVar(&f.acknowledgeTakeover, "acknowledge-legacy-takeover", false, "Acknowledge that an existing v1 W&B CR is converted and taken over immediately when the v2 operator is installed")
 }
 
 func (f preflightReleaseFlags) execOptions(cmd *cobra.Command) preflight.ExecOptions {
@@ -147,7 +155,32 @@ func (f preflightReleaseFlags) execOptions(cmd *cobra.Command) preflight.ExecOpt
 		OperatorChartPlainHTTP:  f.operatorChartPlainHTTP,
 		WSMVersion:              preflightWSMVersion(version),
 		RegistryAuth:            preflight.DockerRegistryAuth(),
+
+		LegacyCRTakeoverAcknowledged: f.acknowledgeTakeover,
 	}
+}
+
+// operatorReleaseApplyMethod is swapped in tests so they don't need a cluster.
+var operatorReleaseApplyMethod = operator.OperatorReleaseApplyMethod
+
+// helmApplyMode reads the installed operator release for helmApplyModeCheck. The
+// upgrade settings mirror pkg/operator's operator upgrade: Helm's default "auto"
+// server-side apply mode with ForceConflicts enabled.
+func (f preflightReleaseFlags) helmApplyMode() *operatorPreflight.HelmApplyModeContext {
+	mode := &operatorPreflight.HelmApplyModeContext{
+		ReleaseName:      operator.OperatorReleaseName,
+		ReleaseNamespace: f.operatorNamespace,
+		UpgradeApplyMode: operatorPreflight.HelmApplyModeAuto,
+		ForceConflicts:   true,
+	}
+	found, applyMethod, err := operatorReleaseApplyMethod(f.operatorNamespace)
+	if err != nil {
+		mode.ReleaseLookupFailure = err.Error()
+		return mode
+	}
+	mode.ReleaseFound = found
+	mode.ReleaseApplyMethod = applyMethod
+	return mode
 }
 
 // preflightWSMVersion keeps release builds comparable while treating `go run`

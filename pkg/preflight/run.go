@@ -95,6 +95,12 @@ type ExecOptions struct {
 	// Discovery answers server-version and served-API checks. Nil builds one from
 	// wsm's kubectl config when the plan has a cluster check to run.
 	Discovery preflight.KubernetesDiscovery
+	// LegacyCRTakeoverAcknowledged records that the user accepted immediate
+	// conversion and takeover of an existing v1 CR.
+	LegacyCRTakeoverAcknowledged bool
+	// HelmApplyMode describes the installed operator Helm release and how wsm
+	// will upgrade it. Nil makes helmApplyModeCheck report skipped.
+	HelmApplyMode *preflight.HelmApplyModeContext
 }
 
 // PlanChecks lists every registered check whose CRField is present in cr without
@@ -195,6 +201,8 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 	}
 	skip := skipList(cr)
 	env.Discovery = opts.Discovery
+	env.LegacyCRTakeoverAcknowledged = opts.LegacyCRTakeoverAcknowledged
+	env.HelmApplyMode = opts.HelmApplyMode
 	switch {
 	case opts.Client != nil:
 		env.Reader = opts.Client

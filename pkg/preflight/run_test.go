@@ -722,3 +722,25 @@ func TestExecuteChecksPassesDiscovery(t *testing.T) {
 		t.Fatalf("env.Discovery = %T, want stubDiscovery", got)
 	}
 }
+
+func TestExecuteChecksPassesInstallerContext(t *testing.T) {
+	var got operatorPreflight.Env
+	check := operatorPreflight.Check{
+		Name:         "installerContext",
+		Type:         operatorPreflight.TypeStatic,
+		ResourceReqs: []operatorPreflight.ResourceReq{operatorPreflight.ReqReadOnly},
+		NewSpec:      func() any { return &map[string]any{} },
+		Run: func(_ context.Context, _ any, env operatorPreflight.Env) operatorPreflight.Result {
+			got = env
+			return operatorPreflight.Result{Check: "installerContext", Outcome: operatorPreflight.OutcomePass}
+		},
+	}
+	mode := &operatorPreflight.HelmApplyModeContext{ReleaseName: "wandb-operator", UpgradeApplyMode: "auto"}
+	plan := []PlannedRun{{Check: check, FieldPath: "spec", value: map[string]any{}}}
+	ExecuteChecks(context.Background(), &unstructured.Unstructured{}, plan,
+		ExecOptions{Offline: true, LegacyCRTakeoverAcknowledged: true, HelmApplyMode: mode})
+	if !got.LegacyCRTakeoverAcknowledged || got.HelmApplyMode != mode {
+		t.Errorf("env LegacyCRTakeoverAcknowledged=%v HelmApplyMode=%p, want true and %p",
+			got.LegacyCRTakeoverAcknowledged, got.HelmApplyMode, mode)
+	}
+}

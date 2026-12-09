@@ -88,6 +88,7 @@ what the in-cluster webhook would emit after upgrade.`,
 			}
 			fmt.Println("\nRunning preflight checks against the converted v2 CR...")
 			opts := releaseCompatibility.execOptions(cmd)
+			opts.HelmApplyMode = releaseCompatibility.helmApplyMode()
 			opts.OptionalComponents = optionalComponents.config()
 			runs, err := runPreflight(ctx, v2CR, opts)
 			if err != nil {

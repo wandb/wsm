@@ -598,3 +598,46 @@ func TestCollapseKeepsRejectedFailures(t *testing.T) {
 		}
 	}
 }
+
+func TestExecuteChecksPassesCRIdentity(t *testing.T) {
+	var got operatorPreflight.Env
+	check := operatorPreflight.Check{
+		Name:         "crIdentity",
+		Type:         operatorPreflight.TypeStatic,
+		ResourceReqs: []operatorPreflight.ResourceReq{operatorPreflight.ReqReadOnly},
+		NewSpec:      func() any { return &map[string]any{} },
+		Run: func(_ context.Context, _ any, env operatorPreflight.Env) operatorPreflight.Result {
+			got = env
+			return operatorPreflight.Result{Check: "crIdentity", Outcome: operatorPreflight.OutcomePass}
+		},
+	}
+	cr := &unstructured.Unstructured{Object: map[string]any{}}
+	cr.SetName("wandb")
+	cr.SetNamespace("wandb-ns")
+	cr.SetUID("uid-1")
+	cr.SetAnnotations(map[string]string{
+		"legacy.operator.wandb.com/v1-chart":  "{}",
+		"legacy.operator.wandb.com/v1-values": `{"global":{}}`,
+	})
+	plan := []PlannedRun{{Check: check, FieldPath: "spec.mysql.default", value: map[string]any{}}}
+	ExecuteChecks(context.Background(), cr, plan, ExecOptions{Offline: true})
+
+	if got.CRName != "wandb" || got.CRUID != "uid-1" || got.Namespace != "wandb-ns" ||
+		!got.ConvertedFromV1 || got.LegacyV1ValuesJSON != `{"global":{}}` || got.FieldPath != "spec.mysql.default" {
+		t.Errorf("env = {CRName:%q CRUID:%q Namespace:%q ConvertedFromV1:%v LegacyV1ValuesJSON:%q FieldPath:%q}",
+			got.CRName, got.CRUID, got.Namespace, got.ConvertedFromV1, got.LegacyV1ValuesJSON, got.FieldPath)
+	}
+}
+
+func TestCRNameValidationCheckSeesCRName(t *testing.T) {
+	cr, err := ReadCR([]byte("apiVersion: apps.wandb.com/v2\nkind: WeightsAndBiases\nmetadata:\n  name: wandb-preflight\n  namespace: wandb\nspec: {}\n"))
+	if err != nil {
+		t.Fatalf("ReadCR: %v", err)
+	}
+	check := operatorPreflight.Checks[operatorPreflight.CRNameValidationCheck]
+	plan := []PlannedRun{{Check: check, FieldPath: "spec", value: map[string]any{}}}
+	runs := ExecuteChecks(context.Background(), cr, plan, ExecOptions{Offline: true})
+	if len(runs) != 1 || runs[0].Result.Outcome != operatorPreflight.OutcomePass {
+		t.Fatalf("runs = %+v, want crNameValidationCheck to pass", runs)
+	}
+}

@@ -14,7 +14,9 @@ import (
 	v2 "github.com/wandb/operator/api/v2"
 	operatorPreflight "github.com/wandb/operator/pkg/preflight"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sversion "k8s.io/apimachinery/pkg/version"
 )
 
 func TestReadCR(t *testing.T) {
@@ -688,5 +690,32 @@ func TestReleaseCompatibilityOperatorChartPlainHTTP(t *testing.T) {
 				t.Fatalf("HTTP registry contacted = %v, want %v (result: %s)", got, tc.contacted, runs[0].Result.Message)
 			}
 		})
+type stubDiscovery struct{}
+
+func (stubDiscovery) ServerVersion() (*k8sversion.Info, error) {
+	return &k8sversion.Info{Major: "1", Minor: "35", GitVersion: "v1.35.0"}, nil
+}
+
+func (stubDiscovery) ServerResourcesForGroupVersion(string) (*metav1.APIResourceList, error) {
+	return &metav1.APIResourceList{}, nil
+}
+
+func TestExecuteChecksPassesDiscovery(t *testing.T) {
+	var got operatorPreflight.KubernetesDiscovery
+	check := operatorPreflight.Check{
+		Name:         "discovery",
+		Type:         operatorPreflight.TypeStatic,
+		ResourceReqs: []operatorPreflight.ResourceReq{operatorPreflight.ReqReadOnly},
+		NewSpec:      func() any { return &map[string]any{} },
+		Run: func(_ context.Context, _ any, env operatorPreflight.Env) operatorPreflight.Result {
+			got = env.Discovery
+			return operatorPreflight.Result{Check: "discovery", Outcome: operatorPreflight.OutcomePass}
+		},
+	}
+	plan := []PlannedRun{{Check: check, FieldPath: "spec", value: map[string]any{}}}
+	ExecuteChecks(context.Background(), &unstructured.Unstructured{}, plan,
+		ExecOptions{Offline: true, Discovery: stubDiscovery{}})
+	if _, ok := got.(stubDiscovery); !ok {
+		t.Fatalf("env.Discovery = %T, want stubDiscovery", got)
 	}
 }

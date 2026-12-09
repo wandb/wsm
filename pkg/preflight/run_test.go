@@ -690,6 +690,9 @@ func TestReleaseCompatibilityOperatorChartPlainHTTP(t *testing.T) {
 				t.Fatalf("HTTP registry contacted = %v, want %v (result: %s)", got, tc.contacted, runs[0].Result.Message)
 			}
 		})
+	}
+}
+
 type stubDiscovery struct{}
 
 func (stubDiscovery) ServerVersion() (*k8sversion.Info, error) {

@@ -14,9 +14,12 @@ import (
 	v2 "github.com/wandb/operator/api/v2"
 	operatorPreflight "github.com/wandb/operator/pkg/preflight"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	k8sversion "k8s.io/apimachinery/pkg/version"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func TestReadCR(t *testing.T) {
@@ -720,6 +723,47 @@ func TestExecuteChecksPassesDiscovery(t *testing.T) {
 		ExecOptions{Offline: true, Discovery: stubDiscovery{}})
 	if _, ok := got.(stubDiscovery); !ok {
 		t.Fatalf("env.Discovery = %T, want stubDiscovery", got)
+	}
+}
+
+func TestExecuteChecksPassesClusterScopedReader(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := storagev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	mode := storagev1.VolumeBindingImmediate
+	storageClass := &storagev1.StorageClass{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "standard",
+			Annotations: map[string]string{"storageclass.kubernetes.io/is-default-class": "true"},
+		},
+		Provisioner:       "example.csi.io",
+		VolumeBindingMode: &mode,
+	}
+	clusterClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(storageClass).Build()
+	check := operatorPreflight.Check{
+		Name:         "clusterScopedReader",
+		Type:         operatorPreflight.TypeCluster,
+		ResourceReqs: []operatorPreflight.ResourceReq{operatorPreflight.ReqReadOnly},
+		NewSpec:      func() any { return &map[string]any{} },
+		Run: func(ctx context.Context, _ any, env operatorPreflight.Env) operatorPreflight.Result {
+			classes := &storagev1.StorageClassList{}
+			if env.Reader == nil {
+				return operatorPreflight.NewResult("clusterScopedReader", operatorPreflight.OutcomeFail,
+					"cluster reader was not passed through")
+			}
+			if err := env.Reader.List(ctx, classes); err != nil || len(classes.Items) != 1 {
+				return operatorPreflight.NewResult("clusterScopedReader", operatorPreflight.OutcomeFail,
+					"cluster-scoped list did not return the StorageClass")
+			}
+			return operatorPreflight.NewResult("clusterScopedReader", operatorPreflight.OutcomePass, "")
+		},
+	}
+	plan := []PlannedRun{{Check: check, FieldPath: "spec", value: map[string]any{}}}
+
+	runs := ExecuteChecks(context.Background(), &unstructured.Unstructured{}, plan, ExecOptions{Client: clusterClient})
+	if len(runs) != 1 || runs[0].Result.Outcome != operatorPreflight.OutcomePass {
+		t.Fatalf("runs = %+v, want cluster-scoped reader check to pass", runs)
 	}
 }
 

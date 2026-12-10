@@ -86,10 +86,11 @@ func TestPreflightEntryPointsHaveSharedFlags(t *testing.T) {
 		"convert-v2": ConvertV2Cmd(),
 	}
 	wantDefaults := map[string]string{
-		"verbose":                    "false",
-		"moco-enabled":               "true",
-		"redis-operator-enabled":     "true",
-		"seaweedfs-operator-enabled": "true",
+		"verbose":                              "false",
+		"moco-enabled":                         "true",
+		"redis-operator-enabled":               "true",
+		"seaweedfs-operator-enabled":           "true",
+		"altinity-clickhouse-operator-enabled": "true",
 	}
 	for commandName, command := range commands {
 		for flagName, wantDefault := range wantDefaults {
@@ -113,11 +114,13 @@ func TestOptionalComponentFlagsConfig(t *testing.T) {
 		"--moco-enabled=false",
 		"--redis-operator-enabled=false",
 		"--seaweedfs-operator-enabled=false",
+		"--altinity-clickhouse-operator-enabled=false",
 	}); err != nil {
 		t.Fatalf("ParseFlags: %v", err)
 	}
 	config := flags.config()
-	if config.MOCOEnabled || config.RedisOperatorEnabled || config.SeaweedFSOperatorEnabled {
+	if config.MOCOEnabled || config.RedisOperatorEnabled || config.SeaweedFSOperatorEnabled ||
+		config.AltinityClickHouseOperatorEnabled {
 		t.Errorf("config = %+v, want every optional component disabled", config)
 	}
 }

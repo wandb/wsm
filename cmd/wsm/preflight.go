@@ -201,25 +201,29 @@ func preflightWSMVersion(raw string) string {
 }
 
 // optionalComponentFlags captures the effective Helm settings needed by
-// optionalComponentConsistencyCheck. Both preflight entry points use the same
-// flag definitions so standalone and conversion checks evaluate the same input.
+// optionalComponentConsistencyCheck and crdOwnershipConflictCheck. Both
+// preflight entry points use the same flag definitions so standalone and
+// conversion checks evaluate the same input.
 type optionalComponentFlags struct {
-	mocoEnabled    bool
-	redisEnabled   bool
-	seaweedEnabled bool
+	mocoEnabled     bool
+	redisEnabled    bool
+	seaweedEnabled  bool
+	altinityEnabled bool
 }
 
 func (f *optionalComponentFlags) addFlags(cmd *cobra.Command) {
-	cmd.Flags().BoolVar(&f.mocoEnabled, "moco-enabled", true, "Effective moco.enabled Helm value used by optional-component consistency checks")
-	cmd.Flags().BoolVar(&f.redisEnabled, "redis-operator-enabled", true, "Effective redis-operator.enabled Helm value used by optional-component consistency checks")
-	cmd.Flags().BoolVar(&f.seaweedEnabled, "seaweedfs-operator-enabled", true, "Effective seaweedfs-operator.enabled Helm value used by optional-component consistency checks")
+	cmd.Flags().BoolVar(&f.mocoEnabled, "moco-enabled", true, "Effective moco.enabled Helm value used by optional-component and CRD ownership checks")
+	cmd.Flags().BoolVar(&f.redisEnabled, "redis-operator-enabled", true, "Effective redis-operator.enabled Helm value used by optional-component and CRD ownership checks")
+	cmd.Flags().BoolVar(&f.seaweedEnabled, "seaweedfs-operator-enabled", true, "Effective seaweedfs-operator.enabled Helm value used by optional-component and CRD ownership checks")
+	cmd.Flags().BoolVar(&f.altinityEnabled, "altinity-clickhouse-operator-enabled", true, "Effective altinity-clickhouse-operator.enabled Helm value used by optional-component and CRD ownership checks")
 }
 
 func (f optionalComponentFlags) config() *operatorPreflight.OptionalComponentConfig {
 	return &operatorPreflight.OptionalComponentConfig{
-		MOCOEnabled:              f.mocoEnabled,
-		RedisOperatorEnabled:     f.redisEnabled,
-		SeaweedFSOperatorEnabled: f.seaweedEnabled,
+		MOCOEnabled:                       f.mocoEnabled,
+		RedisOperatorEnabled:              f.redisEnabled,
+		SeaweedFSOperatorEnabled:          f.seaweedEnabled,
+		AltinityClickHouseOperatorEnabled: f.altinityEnabled,
 	}
 }
 

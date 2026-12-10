@@ -337,9 +337,10 @@ func TestExecuteChecksPassesReleaseAndObjectStoreOptions(t *testing.T) {
 
 func TestExecuteChecksPassesOptionalComponentConfig(t *testing.T) {
 	components := &operatorPreflight.OptionalComponentConfig{
-		MOCOEnabled:              true,
-		RedisOperatorEnabled:     false,
-		SeaweedFSOperatorEnabled: true,
+		MOCOEnabled:                       true,
+		RedisOperatorEnabled:              false,
+		SeaweedFSOperatorEnabled:          true,
+		AltinityClickHouseOperatorEnabled: true,
 	}
 	check := operatorPreflight.Check{
 		Name:         "componentConfig",

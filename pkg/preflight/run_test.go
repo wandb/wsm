@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -780,11 +781,14 @@ func TestExecuteChecksPassesInstallerContext(t *testing.T) {
 		},
 	}
 	mode := &operatorPreflight.HelmApplyModeContext{ReleaseName: "wandb-operator", UpgradeApplyMode: "auto"}
+	isolationNamespaces := []string{"wandb", "infrastructure"}
 	plan := []PlannedRun{{Check: check, FieldPath: "spec", value: map[string]any{}}}
 	ExecuteChecks(context.Background(), &unstructured.Unstructured{}, plan,
-		ExecOptions{Offline: true, LegacyCRTakeoverAcknowledged: true, HelmApplyMode: mode})
-	if !got.LegacyCRTakeoverAcknowledged || got.HelmApplyMode != mode {
-		t.Errorf("env LegacyCRTakeoverAcknowledged=%v HelmApplyMode=%p, want true and %p",
-			got.LegacyCRTakeoverAcknowledged, got.HelmApplyMode, mode)
+		ExecOptions{Offline: true, LegacyCRTakeoverAcknowledged: true, HelmApplyMode: mode,
+			IsolationNamespaces: isolationNamespaces})
+	if !got.LegacyCRTakeoverAcknowledged || got.HelmApplyMode != mode ||
+		!slices.Equal(got.IsolationNamespaces, isolationNamespaces) {
+		t.Errorf("env LegacyCRTakeoverAcknowledged=%v HelmApplyMode=%p IsolationNamespaces=%v, want true, %p, and %v",
+			got.LegacyCRTakeoverAcknowledged, got.HelmApplyMode, got.IsolationNamespaces, mode, isolationNamespaces)
 	}
 }

@@ -127,6 +127,7 @@ type preflightReleaseFlags struct {
 	operatorChartRepository string
 	operatorChartPlainHTTP  bool
 	operatorNamespace       string
+	isolationNamespaces     []string
 	acknowledgeTakeover     bool
 }
 
@@ -136,6 +137,7 @@ func (f *preflightReleaseFlags) addFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.operatorChartRepository, "operator-chart-repository", "", "Operator chart OCI repository; defaults to the CR image-registry mirror or the public W&B repository")
 	cmd.Flags().BoolVar(&f.operatorChartPlainHTTP, "operator-chart-plain-http", false, "Use plain HTTP for the operator chart registry lookup only (e.g. a mirror populated with wsm registry mirror --plain-http)")
 	cmd.Flags().StringVar(&f.operatorNamespace, "operator-namespace", "wandb-operators", "Namespace of the installed operator Helm release, checked by helmApplyModeCheck")
+	cmd.Flags().StringSliceVar(&f.isolationNamespaces, "isolation-namespaces", nil, "Namespaces watched by an operator configured with --isolation-namespaces; omit when its watch is unrestricted")
 	cmd.Flags().BoolVar(&f.acknowledgeTakeover, "acknowledge-legacy-takeover", false, "Acknowledge that an existing v1 W&B CR is converted and taken over immediately when the v2 operator is installed")
 }
 
@@ -155,6 +157,7 @@ func (f preflightReleaseFlags) execOptions(cmd *cobra.Command) preflight.ExecOpt
 		OperatorChartPlainHTTP:  f.operatorChartPlainHTTP,
 		WSMVersion:              preflightWSMVersion(version),
 		RegistryAuth:            preflight.DockerRegistryAuth(),
+		IsolationNamespaces:     slices.Clone(f.isolationNamespaces),
 
 		LegacyCRTakeoverAcknowledged: f.acknowledgeTakeover,
 	}

@@ -167,14 +167,13 @@ func (f preflightReleaseFlags) execOptions(cmd *cobra.Command) preflight.ExecOpt
 var operatorReleaseApplyMethod = operator.OperatorReleaseApplyMethod
 
 // helmApplyMode reads the installed operator release for helmApplyModeCheck. The
-// upgrade settings mirror pkg/operator's operator upgrade: Helm's default "auto"
-// server-side apply mode with ForceConflicts enabled.
+// upgrade settings are the ones pkg/operator's DeployOperator uses.
 func (f preflightReleaseFlags) helmApplyMode() *operatorPreflight.HelmApplyModeContext {
 	mode := &operatorPreflight.HelmApplyModeContext{
 		ReleaseName:      operator.OperatorReleaseName,
 		ReleaseNamespace: f.operatorNamespace,
-		UpgradeApplyMode: operatorPreflight.HelmApplyModeAuto,
-		ForceConflicts:   true,
+		UpgradeApplyMode: operator.OperatorUpgradeApplyMode,
+		ForceConflicts:   operator.OperatorUpgradeForceConflicts,
 	}
 	found, applyMethod, err := operatorReleaseApplyMethod(f.operatorNamespace)
 	if err != nil {

@@ -125,6 +125,32 @@ func TestOptionalComponentFlagsConfig(t *testing.T) {
 	}
 }
 
+func TestPreflightCommandHasOperatorNamespaceFlag(t *testing.T) {
+	flag := PreflightCmd().Flags().Lookup("operator-namespace")
+	if flag == nil {
+		t.Fatal("preflight command does not define --operator-namespace")
+	}
+	if flag.DefValue != "wandb-operators" {
+		t.Errorf("--operator-namespace default = %q, want wandb-operators", flag.DefValue)
+	}
+}
+
+func TestPreflightCommandsHaveLegacyTakeoverAcknowledgementFlag(t *testing.T) {
+	for name, cmd := range map[string]*cobra.Command{
+		"preflight":  PreflightCmd(),
+		"convert-v2": ConvertV2Cmd(),
+	} {
+		flag := cmd.Flags().Lookup("acknowledge-legacy-takeover")
+		if flag == nil {
+			t.Errorf("%s command does not define --acknowledge-legacy-takeover", name)
+			continue
+		}
+		if flag.DefValue != "false" {
+			t.Errorf("%s --acknowledge-legacy-takeover default = %q, want false", name, flag.DefValue)
+		}
+	}
+}
+
 func preflightOutputTestRuns() []preflight.CheckRun {
 	return []preflight.CheckRun{
 		{FieldPath: "spec", Result: operatorPreflight.Result{

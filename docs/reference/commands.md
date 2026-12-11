@@ -1048,7 +1048,7 @@ wsm convert-v2 [--context <kubeconfig-context>] [flags]
 | `--seaweedfs-operator-enabled` | `true` | Effective `seaweedfs-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
 | `--verbose` | `false` | Print actionable warnings, notices and failure explanations after the preflight summary. |
 
-Like `wsm preflight`, it exits non-zero when a preflight check fails or is unknown; pass `--skip-preflight` to only produce the conversion. The release flags select the chart and operator versions checked against the converted CR. Pass the optional-component flags with the effective operator chart values so the converted CR is checked against the deployment configuration. Use `--verbose` to display actionable compatibility and consistency details.
+Like `wsm preflight`, it exits non-zero when a preflight check fails or is unknown; pass `--skip-preflight` to only produce the conversion. Literal v1 MySQL, Redis and ClickHouse connection values, which the conversion parks in `legacy.operator.wandb.com/*-pending` annotations until the operator moves them into a Secret, are filled into the CR that preflight checks; the written conversion output is unchanged. The release flags select the chart and operator versions checked against the converted CR. Pass the optional-component flags with the effective operator chart values so the converted CR is checked against the deployment configuration. Use `--verbose` to display actionable compatibility and consistency details.
 
 ## Flag Precedence
 

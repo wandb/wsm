@@ -17,6 +17,7 @@ func TestWithLegacyPendingValues(t *testing.T) {
 				apiv1.MySQLPendingAnnotation:      `{"host":"mysql.example.com","port":3306,"database":"wandb","user":"wandb","password":"literal"}`,
 				apiv1.RedisPendingAnnotation:      `{"host":"redis.example.com","port":"6379"}`,
 				apiv1.ClickHousePendingAnnotation: `{"host":"ch.example.com","port":8123,"replicated":"false"}`,
+				apiv1.BucketPendingAnnotation:     `{"provider":"s3","name":"minio.example.com:9000/wandb","region":"us-east-1"}`,
 			},
 		},
 		"spec": map[string]any{
@@ -45,6 +46,9 @@ func TestWithLegacyPendingValues(t *testing.T) {
 	}
 	if v, _, _ := unstructured.NestedString(got.Object, "spec", "clickhouse", "default", "externalClickhouse", "httpPort", "value"); v != "8123" {
 		t.Errorf("externalClickhouse httpPort = %q, want 8123", v)
+	}
+	if v, _, _ := unstructured.NestedString(got.Object, "spec", "objectStore", "default", "externalObjectStore", "bucket", "value"); v != "wandb" {
+		t.Errorf("externalObjectStore bucket = %q, want wandb", v)
 	}
 	if _, found, _ := unstructured.NestedMap(cr.Object, "spec", "redis"); found {
 		t.Error("input CR was modified")

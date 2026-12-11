@@ -159,6 +159,17 @@ func plansClusterCheck(plan []PlannedRun, opts ExecOptions, skip map[string]bool
 	return false
 }
 
+// plansResourceCreateCheck limits the write client to runs that keep a
+// resourceCreate check; read-only runs get only env.Reader.
+func plansResourceCreateCheck(plan []PlannedRun, opts ExecOptions, skip map[string]bool) bool {
+	for _, p := range plan {
+		if !skip[p.Check.Name] && willRun(p.Check, opts) && p.Check.Requires(preflight.ReqResourceCreate) {
+			return true
+		}
+	}
+	return false
+}
+
 // setCRIdentity fills the CR metadata fields the operator's reconciler passes to
 // every check, so metadata and migration checks see the CR being validated.
 func setCRIdentity(env *preflight.Env, cr *unstructured.Unstructured) {
@@ -206,9 +217,10 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 	switch {
 	case opts.Client != nil:
 		env.Reader = opts.Client
-		// Only reachable for resourceCreate checks the caller kept in the plan,
-		// i.e. ones the user confirmed.
-		env.Client = opts.Client
+		if plansResourceCreateCheck(plan, opts, skip) {
+			// ExecuteChecks assumes the caller confirmed every resourceCreate check left in the plan.
+			env.Client = opts.Client
+		}
 		if env.Mapper == nil {
 			env.Mapper = opts.Client.RESTMapper()
 		}
@@ -229,8 +241,10 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 			}
 			if c, err := client.New(cfg, client.Options{}); err == nil {
 				env.Reader = c
-				// Safe to hand out: runPreflight already got confirmation for resourceCreate checks.
-				env.Client = c
+				if plansResourceCreateCheck(plan, opts, skip) {
+					// Safe to hand out: runPreflight already got confirmation for resourceCreate checks.
+					env.Client = c
+				}
 			}
 		}
 	}

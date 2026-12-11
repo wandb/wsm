@@ -916,8 +916,14 @@ type OpenShiftConfig struct {
 	AdjustedOperators []string // managed-service operators whose fixed IDs were nulled
 }
 
-// OperatorReleaseName is the Helm release wsm installs the operator chart as.
-const OperatorReleaseName = "wandb-operator"
+const (
+	// OperatorReleaseName is the Helm release wsm installs the operator chart as.
+	OperatorReleaseName = "wandb-operator"
+	// OperatorUpgradeApplyMode and OperatorUpgradeForceConflicts are the Helm upgrade
+	// settings DeployOperator uses; helmApplyModeCheck validates against the same values.
+	OperatorUpgradeApplyMode      = "auto"
+	OperatorUpgradeForceConflicts = true
+)
 
 // OperatorReleaseApplyMethod reports whether the operator Helm release is
 // installed in namespace and the apply method Helm stored for it: "csa", "ssa",
@@ -1235,7 +1241,8 @@ func DeployOperator(
 		upgradeClient.Namespace = namespace
 		upgradeClient.Version = chartVersion
 		upgradeClient.WaitStrategy = "hookOnly"
-		upgradeClient.ForceConflicts = true
+		upgradeClient.ServerSideApply = OperatorUpgradeApplyMode
+		upgradeClient.ForceConflicts = OperatorUpgradeForceConflicts
 		if installTimeout > 0 {
 			upgradeClient.Timeout = installTimeout
 		}

@@ -63,6 +63,14 @@ what the in-cluster webhook would emit after upgrade.`,
 				return err
 			}
 
+			// Built before --strip-roundtrip runs: the v1 round-trip annotations mark the CR as converted
+			// from v1, which the v1 migration checks need. The parked v1 literals are filled in so the
+			// checks see the CR the reconciler will produce.
+			preflightCR, err := preflight.WithLegacyPendingValues(v2CR)
+			if err != nil {
+				return err
+			}
+
 			if stripRoundTrip {
 				anns := v2CR.GetAnnotations()
 				for _, k := range roundTripAnnotations {
@@ -90,7 +98,7 @@ what the in-cluster webhook would emit after upgrade.`,
 			opts := releaseCompatibility.execOptions(cmd)
 			opts.HelmApplyMode = releaseCompatibility.helmApplyMode()
 			opts.OptionalComponents = optionalComponents.config()
-			runs, err := runPreflight(ctx, v2CR, opts)
+			runs, err := runPreflight(ctx, preflightCR, opts)
 			if err != nil {
 				return err
 			}

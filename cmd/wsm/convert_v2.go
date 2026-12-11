@@ -29,13 +29,15 @@ var roundTripAnnotations = []string{
 // side-by-side compare in an editor.
 func ConvertV2Cmd() *cobra.Command {
 	var (
-		kubeContext               string
-		wandbName                 string
-		wandbNamespace            string
-		outputPath                string
-		stripRoundTrip            bool
-		skipPreflight             bool
-		acknowledgeLegacyTakeover bool
+		kubeContext          string
+		wandbName            string
+		wandbNamespace       string
+		outputPath           string
+		stripRoundTrip       bool
+		skipPreflight        bool
+		releaseCompatibility preflightReleaseFlags
+		optionalComponents   optionalComponentFlags
+		verbose              bool
 	)
 
 	cmd := &cobra.Command{
@@ -85,13 +87,14 @@ what the in-cluster webhook would emit after upgrade.`,
 				return nil
 			}
 			fmt.Println("\nRunning preflight checks against the converted v2 CR...")
-			runs, err := runPreflight(ctx, v2CR, preflight.ExecOptions{
-				LegacyCRTakeoverAcknowledged: acknowledgeLegacyTakeover,
-			})
+			opts := releaseCompatibility.execOptions(cmd)
+			opts.HelmApplyMode = releaseCompatibility.helmApplyMode()
+			opts.OptionalComponents = optionalComponents.config()
+			runs, err := runPreflight(ctx, v2CR, opts)
 			if err != nil {
 				return err
 			}
-			printPreflightResults(runs, false)
+			printPreflightResults(runs, verbose)
 			return preflight.Err(runs)
 		},
 	}
@@ -102,7 +105,9 @@ what the in-cluster webhook would emit after upgrade.`,
 	cmd.Flags().StringVarP(&outputPath, "output", "o", "", "Output path: the diff file (unified) or the base path for the two files (split)")
 	cmd.Flags().BoolVar(&stripRoundTrip, "strip-roundtrip", false, "Drop the legacy v1-chart/v1-values round-trip annotations that bloat the output")
 	cmd.Flags().BoolVar(&skipPreflight, "skip-preflight", false, "Don't run preflight checks against the converted v2 CR")
-	cmd.Flags().BoolVar(&acknowledgeLegacyTakeover, "acknowledge-legacy-takeover", false, "Acknowledge that installing v2 immediately converts and takes over the v1 CR")
+	releaseCompatibility.addFlags(cmd)
+	optionalComponents.addFlags(cmd)
+	cmd.Flags().BoolVar(&verbose, "verbose", false, "Print actionable warnings, notices, and failure explanations after the preflight summary")
 	return cmd
 }
 

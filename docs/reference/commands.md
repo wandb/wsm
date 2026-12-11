@@ -965,39 +965,49 @@ The values are stamped in at build time (GoReleaser on tagged releases; `make bu
 ### `wsm preflight`
 
 Runs the operator's preflight checks client-side against a v2 `WeightsAndBiases` CR file, before you apply it. Which checks run comes from the operator's preflight registry (`github.com/wandb/operator/pkg/preflight`): each
-registered CR field present in the file triggers its check, so new upstream checks arrive with a dependency bump. A CR with no matching field prints `No preflight checks apply to this CR.`
+registered CR field present in the file triggers its check, so new upstream checks arrive with a dependency bump.
 
 Each check has a **type** and the **access** it needs:
 
 | Type | What it touches |
   |------|-----------------|
-| `static` | Only the CR itself (no cluster, no network) |
+| `static` | Configuration semantics from the CR and caller-provided chart values. A static check can resolve a Secret-backed configuration value unless `--offline` is set. |
 | `cluster` | The Kubernetes API of `--context` |
 | `connection` | An external service the CR points to (database, cache, bucket) |
 
-Access is one or more of `readOnly`, `readWrite` and `resourceCreate`. Today the registry contains `externalMysqlCheck` (`spec.mysql.<instance>.externalMysql`, type `connection`, access `readOnly`). It connects and authenticates
-with the configured host, port, database, credentials and TLS settings.
+Access is one or more of `readOnly`, `readWrite` and `resourceCreate`. The checks are loaded from the operator dependency, so updating that dependency automatically makes newly registered checks available to WSM.
 
   ```bash
-  wsm preflight <cr-file> [--context <kubeconfig-context>] [--wandb-namespace <ns>] [--offline]
+  wsm preflight <cr-file> [--context <kubeconfig-context>] [--wandb-namespace <ns>] [--offline] [--verbose]
   ```
 
 | Flag | Default | Description |
   |------|---------|-------------|
 | `--context` | current context | Kubeconfig context used to read Secret-backed values (`valueFrom.secretKeyRef`) |
 | `--wandb-namespace` | the CR's `metadata.namespace` | Namespace the CR will be deployed to; overrides `metadata.namespace` and is where referenced Secrets are read |
-| `--offline` | `false` | Only run `static` checks; `cluster` and `connection` checks are reported `SKIPPED` and neither the cluster nor external services are contacted. Secret-backed values are not read, so a static check that
-  needs one reports `UNKNOWN` |
+| `--offline` | `false` | Do not contact Kubernetes or read Secrets. Cluster checks are reported `SKIPPED`; static and connection checks using literal values still run from the local machine. |
+| `--operator-chart-version` | `2.0.0-beta.10` | Operator chart version checked by `releaseCompatibilityCheck`; a leading `v` is accepted. |
+| `--operator-version` | chart version | Operator image version checked against the chart and server manifest. When supplied without `--operator-chart-version`, it selects the matching chart version too. |
+| `--operator-chart-repository` | CR mirror or public W&B | OCI repository containing the operator chart. |
+| `--operator-chart-plain-http` | `false` | Use plain HTTP for the operator chart lookup only, for a local mirror populated with `wsm registry mirror --plain-http`. The server-manifest registry keeps HTTPS. |
+| `--operator-namespace` | `wandb-operators` | Namespace of the installed `wandb-operator` Helm release. `helmApplyModeCheck` compares its stored apply method with how wsm upgrades it. |
+| `--acknowledge-legacy-takeover` | `false` | Acknowledge that an existing `apps.wandb.com/v1` CR is converted and taken over immediately when the v2 operator is installed. Without it, `legacyCRTakeoverCheck` fails when a v1 CR is found. |
+| `--object-store-write-probe` | `false` | Opt external object-store checks into a write/read/delete probe. |
+| `--moco-enabled` | `true` | Effective `moco.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
+| `--redis-operator-enabled` | `true` | Effective `redis-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
+| `--seaweedfs-operator-enabled` | `true` | Effective `seaweedfs-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
+| `--verbose` | `false` | Print actionable warnings, notices and failure explanations after the summary. |
 
 #### What happens when you run it
 
-1. **Plan.** Before anything runs, `wsm` lists every check found as `<check> (<field path>) [type: <type>, access: <access>]`. With `--offline` the header notes that only static checks will run.
-2. **Confirmation.** If any check that will actually run needs `resourceCreate` access, `wsm` lists those checks once and asks `Run them?`. Declining aborts the whole run and no check is executed, including read-only ones. Checks
-   skipped by `--offline` or by the `skipPreflights` annotation never trigger the prompt.
-3. **Results.** Each result prints as `[OUTCOME] <check> (<field path>): <message>`, where the outcome is `PASS`, `FAIL`, `UNKNOWN` (inconclusive, e.g. a referenced Secret can't be read) or `SKIPPED`. The command exits non-zero if
-   any check fails **or** is unknown.
+1. **Confirmation.** If any check that will actually run needs `resourceCreate` access, `wsm` lists those checks once and asks `Run them?`. Declining skips those checks while the remaining checks continue. Checks skipped by
+   `--offline` or by the `skipPreflights` annotation never trigger the prompt.
+2. **Results.** Each result prints as `[OUTCOME] <check>`, where the outcome is `PASS`, `FAIL`, `UNKNOWN` (inconclusive, e.g. a referenced Secret cannot be read) or `SKIPPED`.
+3. **Summary.** WSM prints the numbers of passed, skipped and failed checks. `UNKNOWN` is counted as failed because both outcomes make the command exit non-zero. With `--verbose`, actionable warnings, notices and failure explanations appear after the summary; routine success and skip messages remain hidden.
 
-With today's registry, `--offline` runs no checks: `externalMysqlCheck` is a `connection` check, so it is reported `SKIPPED`. `--offline` is still useful for seeing which checks a CR triggers without reaching the cluster.
+Use `--offline` to exercise local selection and validation checks without reaching Kubernetes. Connection checks using literal endpoints can still contact those endpoints; list them in the `skipPreflights` annotation when a fully local run is required.
+
+The hostname check is production-oriented and intentionally rejects `localhost` and loopback IP addresses. A local Kind configuration can skip only that check with `skipPreflights: hostnameConfigurationCheck` when the remaining checks are still useful.
 
 To skip checks, list their names (comma-separated) in the CR's `skipPreflights` annotation:
 
@@ -1027,8 +1037,18 @@ wsm convert-v2 [--context <kubeconfig-context>] [flags]
 | `-o`, `--output` | — | Output path: the diff file (unified) or the base path for the two files (split) |
 | `--strip-roundtrip` | `false` | Drop the legacy v1-chart/v1-values round-trip annotations that bloat the output |
 | `--skip-preflight` | `false` | Don't run preflight checks against the converted v2 CR |
+| `--operator-chart-version` | `2.0.0-beta.10` | Operator chart version checked by `releaseCompatibilityCheck`; a leading `v` is accepted. |
+| `--operator-version` | chart version | Operator image version checked against the chart and server manifest. When supplied alone, it selects the matching chart version too. |
+| `--operator-chart-repository` | CR mirror or public W&B | OCI repository containing the operator chart. |
+| `--operator-chart-plain-http` | `false` | Use plain HTTP for the operator chart lookup only, for a local mirror populated with `wsm registry mirror --plain-http`. The server-manifest registry keeps HTTPS. |
+| `--operator-namespace` | `wandb-operators` | Namespace of the installed `wandb-operator` Helm release. `helmApplyModeCheck` compares its stored apply method with how wsm upgrades it. |
+| `--acknowledge-legacy-takeover` | `false` | Acknowledge that an existing `apps.wandb.com/v1` CR is converted and taken over immediately when the v2 operator is installed. Without it, `legacyCRTakeoverCheck` fails when a v1 CR is found. |
+| `--moco-enabled` | `true` | Effective `moco.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
+| `--redis-operator-enabled` | `true` | Effective `redis-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
+| `--seaweedfs-operator-enabled` | `true` | Effective `seaweedfs-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
+| `--verbose` | `false` | Print actionable warnings, notices and failure explanations after the preflight summary. |
 
-Like `wsm preflight`, it exits non-zero when a preflight check fails or is unknown; pass `--skip-preflight` to only produce the conversion. While preflight is [not available](#wsm-preflight), `convert-v2` skips the checks, prints a note and exits zero after writing the conversion.
+Like `wsm preflight`, it exits non-zero when a preflight check fails or is unknown; pass `--skip-preflight` to only produce the conversion. The release flags select the chart and operator versions checked against the converted CR. Pass the optional-component flags with the effective operator chart values so the converted CR is checked against the deployment configuration. Use `--verbose` to display actionable compatibility and consistency details.
 
 ## Flag Precedence
 

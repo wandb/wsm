@@ -9,13 +9,14 @@ import (
 	"sort"
 	"strings"
 
-	v1 "github.com/wandb/operator/api/v1"
+	apiv1 "github.com/wandb/operator/api/v1"
 	v2 "github.com/wandb/operator/api/v2"
 	preflight "github.com/wandb/operator/pkg/preflight"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	"github.com/wandb/wsm/pkg/kubectl"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	"oras.land/oras-go/v2/registry/remote/credentials"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -65,24 +66,41 @@ type ExecOptions struct {
 	// plan has a cluster check to run.
 	Mapper meta.RESTMapper
 	// OperatorVersion is compared against the server manifest's
-	// requiredOperatorVersion; empty skips the comparison.
+	// requiredOperatorVersion and against OperatorChartVersion.
 	OperatorVersion string
+	// OperatorChartVersion is the Helm chart release whose OCI tag is checked.
+	OperatorChartVersion string
+	// OperatorChartRepository overrides the chart OCI repository. Empty lets the
+	// operator check derive a mirror from spec.global.imageRegistry or use public W&B.
+	OperatorChartRepository string
+	// OperatorChartPlainHTTP uses plain HTTP for the operator-chart lookup only;
+	// the server-manifest registry keeps the transport set by RegistryAuth.
+	OperatorChartPlainHTTP bool
+	// WSMVersion is compared with the selected operator chart. The CLI supplies
+	// its build-stamped version automatically.
+	WSMVersion string
 	// RegistryAuth pulls the server manifest from a private registry; nil pulls
 	// anonymously.
 	RegistryAuth *manifest.RegistryAuth
+	// OptionalComponents contains the effective Helm values for optional bundled
+	// operators. Nil makes the operator's consistency check report skipped.
+	OptionalComponents *preflight.OptionalComponentConfig
+	// ObjectStoreWriteProbe opts external object-store checks into a temporary
+	// write/read/delete cycle. False keeps them read-only.
+	ObjectStoreWriteProbe bool
 	// Client reads cluster objects for TypeCluster checks and creates probe pods.
 	// Set it to pin the run to one cluster; nil builds one from wsm's kubectl
 	// config, i.e. whatever context wsm currently targets.
 	Client client.Client
-	// OperatorNamespace is where wsm looks up the wandb-operator Helm release
-	// for installer compatibility checks. Empty disables that lookup.
-	OperatorNamespace string
-	// HelmApplyMode overrides Helm release discovery, primarily for callers and tests
-	// that already have the release metadata.
-	HelmApplyMode *preflight.HelmApplyModeContext
-	// LegacyCRTakeoverAcknowledged records the user's explicit acceptance that
-	// installing v2 immediately converts and takes over an existing v1 CR.
+	// Discovery answers server-version and served-API checks. Nil builds one from
+	// wsm's kubectl config when the plan has a cluster check to run.
+	Discovery preflight.KubernetesDiscovery
+	// LegacyCRTakeoverAcknowledged records that the user accepted immediate
+	// conversion and takeover of an existing v1 CR.
 	LegacyCRTakeoverAcknowledged bool
+	// HelmApplyMode describes the installed operator Helm release and how wsm
+	// will upgrade it. Nil makes helmApplyModeCheck report skipped.
+	HelmApplyMode *preflight.HelmApplyModeContext
 }
 
 // PlanChecks lists every registered check whose CRField is present in cr without
@@ -131,16 +149,18 @@ func willRun(c preflight.Check, opts ExecOptions) bool {
 }
 
 // plansClusterCheck avoids discovery (and a cluster connection) when no cluster
-// check will run.
-func plansClusterCheck(plan []PlannedRun, opts ExecOptions) bool {
+// check will run, including when every cluster check is in skipPreflights.
+func plansClusterCheck(plan []PlannedRun, opts ExecOptions, skip map[string]bool) bool {
 	for _, p := range plan {
-		if p.Check.Type == preflight.TypeCluster && willRun(p.Check, opts) {
+		if p.Check.Type == preflight.TypeCluster && !skip[p.Check.Name] && willRun(p.Check, opts) {
 			return true
 		}
 	}
 	return false
 }
 
+// plansResourceCreateCheck limits the write client to runs that keep a
+// resourceCreate check; read-only runs get only env.Reader.
 func plansResourceCreateCheck(plan []PlannedRun, opts ExecOptions, skip map[string]bool) bool {
 	for _, p := range plan {
 		if !skip[p.Check.Name] && willRun(p.Check, opts) && p.Check.Requires(preflight.ReqResourceCreate) {
@@ -150,13 +170,15 @@ func plansResourceCreateCheck(plan []PlannedRun, opts ExecOptions, skip map[stri
 	return false
 }
 
-func plansNamedCheck(plan []PlannedRun, opts ExecOptions, skip map[string]bool, name string) bool {
-	for _, p := range plan {
-		if p.Check.Name == name && !skip[name] && willRun(p.Check, opts) {
-			return true
-		}
-	}
-	return false
+// setCRIdentity fills the CR metadata fields the operator's reconciler passes to
+// every check, so metadata and migration checks see the CR being validated.
+func setCRIdentity(env *preflight.Env, cr *unstructured.Unstructured) {
+	annotations := cr.GetAnnotations()
+	env.CRName = cr.GetName()
+	env.CRUID = cr.GetUID()
+	env.Namespace = cr.GetNamespace()
+	env.ConvertedFromV1 = annotations[apiv1.V1ChartAnnotation] != "" && annotations[apiv1.V1ValuesAnnotation] != ""
+	env.LegacyV1ValuesJSON = annotations[apiv1.V1ValuesAnnotation]
 }
 
 // ExecuteChecks runs a plan from PlanChecks. Confirmation is the caller's job:
@@ -164,7 +186,6 @@ func plansNamedCheck(plan []PlannedRun, opts ExecOptions, skip map[string]bool, 
 func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []PlannedRun, opts ExecOptions) []CheckRun {
 	plan = orderByDependsOn(plan)
 	passed := map[string]bool{}
-	skip := skipList(cr)
 	resolve := opts.Resolve
 	switch {
 	case resolve != nil:
@@ -173,25 +194,26 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 	default:
 		resolve = SecretResolver(cr.GetNamespace())
 	}
-	annotations := cr.GetAnnotations()
-	helmApplyMode := opts.HelmApplyMode
-	if helmApplyMode == nil && opts.OperatorNamespace != "" &&
-		plansNamedCheck(plan, opts, skip, preflight.HelmApplyModeCheck) {
-		helmApplyMode = InspectOperatorHelmApplyMode(opts.OperatorNamespace)
-	}
 	env := preflight.Env{
-		Resolve:                      resolve,
-		Mapper:                       opts.Mapper,
-		OperatorVersion:              opts.OperatorVersion,
-		RegistryAuth:                 opts.RegistryAuth,
-		CRName:                       cr.GetName(),
-		CRUID:                        cr.GetUID(),
-		ConvertedFromV1:              annotations[v1.V1ChartAnnotation] != "" && annotations[v1.V1ValuesAnnotation] != "",
-		LegacyV1ValuesJSON:           annotations[v1.V1ValuesAnnotation],
-		Namespace:                    cr.GetNamespace(),
-		LegacyCRTakeoverAcknowledged: opts.LegacyCRTakeoverAcknowledged,
-		HelmApplyMode:                helmApplyMode,
+		Resolve:                 resolve,
+		Mapper:                  opts.Mapper,
+		OperatorVersion:         opts.OperatorVersion,
+		OperatorChartVersion:    opts.OperatorChartVersion,
+		OperatorChartRepository: opts.OperatorChartRepository,
+		OperatorChartPlainHTTP:  opts.OperatorChartPlainHTTP,
+		WSMVersion:              opts.WSMVersion,
+		RegistryAuth:            opts.RegistryAuth,
+		OptionalComponents:      opts.OptionalComponents,
+		ObjectStoreWriteProbe:   opts.ObjectStoreWriteProbe,
 	}
+	var crSpec v2.WeightsAndBiasesSpec
+	if rawSpec, ok := cr.Object["spec"]; ok && decodeInto(rawSpec, &crSpec) == nil {
+		env.Wandb = &crSpec.Wandb
+	}
+	skip := skipList(cr)
+	env.Discovery = opts.Discovery
+	env.LegacyCRTakeoverAcknowledged = opts.LegacyCRTakeoverAcknowledged
+	env.HelmApplyMode = opts.HelmApplyMode
 	switch {
 	case opts.Client != nil:
 		env.Reader = opts.Client
@@ -202,7 +224,7 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		if env.Mapper == nil {
 			env.Mapper = opts.Client.RESTMapper()
 		}
-	case plansClusterCheck(plan, opts):
+	case plansClusterCheck(plan, opts, skip):
 		// Left nil on error: cluster checks then report unknown instead of aborting the run.
 		if env.Mapper == nil {
 			if m, err := kubectl.RefreshRESTMapper(); err == nil {
@@ -211,6 +233,12 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		}
 		// Left nil on error: checks that read objects then report skipped instead of aborting the run.
 		if cfg, err := kubectl.GetConfig(); err == nil {
+			// Left nil on error: discovery checks then report unknown.
+			if env.Discovery == nil {
+				if dc, err := discovery.NewDiscoveryClientForConfig(cfg); err == nil {
+					env.Discovery = dc
+				}
+			}
 			if c, err := client.New(cfg, client.Options{}); err == nil {
 				env.Reader = c
 				if plansResourceCreateCheck(plan, opts, skip) {
@@ -220,8 +248,14 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 			}
 		}
 	}
+	setCRIdentity(&env, cr)
+
 	runs := make([]CheckRun, 0, len(plan))
 	for _, p := range plan {
+		// Cancelled (e.g. Ctrl+C): don't start another check, possibly another probe pod.
+		if ctx.Err() != nil {
+			break
+		}
 		name := p.Check.Name
 		run := CheckRun{FieldPath: p.FieldPath}
 		switch spec := p.Check.NewSpec(); {
@@ -234,9 +268,14 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		case decodeInto(p.value, spec) != nil:
 			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeUnknown, Message: fmt.Sprintf("cannot decode %s", p.FieldPath)}
 		default:
-			runEnv := env
-			runEnv.FieldPath = p.FieldPath
-			run.Result = p.Check.Run(ctx, spec, runEnv)
+			if result, invalid := missingDefaultBackendResult(name, spec); invalid {
+				run.Result = result
+			} else if result, podLocal := podLocalManifestResult(name, spec); podLocal {
+				run.Result = result
+			} else {
+				env.FieldPath = p.FieldPath
+				run.Result = p.Check.Run(ctx, spec, env)
+			}
 		}
 		runs = append(runs, run)
 		prev, seen := passed[name]
@@ -244,6 +283,60 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 	}
 	collapse(runs)
 	return runs
+}
+
+// missingDefaultBackendResult mirrors the v2 admission invariant for named
+// infrastructure maps. The operator selection checks classify each configured
+// instance, but older operator revisions do not reject a populated map that
+// lacks the reserved default instance. Keeping the guard on those same checks
+// makes client-side preflight agree with admission.
+func missingDefaultBackendResult(checkName string, spec any) (preflight.Result, bool) {
+	wandbSpec, ok := spec.(*v2.WeightsAndBiasesSpec)
+	if !ok || wandbSpec == nil {
+		return preflight.Result{}, false
+	}
+
+	var service string
+	var populated, hasDefault bool
+	switch checkName {
+	case preflight.MysqlBackendSelectionCheck:
+		service = "mysql"
+		populated = len(wandbSpec.MySQL) > 0
+		_, hasDefault = wandbSpec.MySQL[v2.DefaultInstanceName]
+	case preflight.RedisBackendSelectionCheck:
+		service = "redis"
+		populated = len(wandbSpec.Redis) > 0
+		_, hasDefault = wandbSpec.Redis[v2.DefaultInstanceName]
+	case preflight.ObjectStoreBackendSelectionCheck:
+		service = "objectStore"
+		populated = len(wandbSpec.ObjectStore) > 0
+		_, hasDefault = wandbSpec.ObjectStore[v2.DefaultInstanceName]
+	case preflight.ClickHouseBackendSelectionCheck:
+		service = "clickhouse"
+		populated = len(wandbSpec.ClickHouse) > 0
+		_, hasDefault = wandbSpec.ClickHouse[v2.DefaultInstanceName]
+	default:
+		return preflight.Result{}, false
+	}
+
+	if !populated || hasDefault {
+		return preflight.Result{}, false
+	}
+	return preflight.NewResult(checkName, preflight.OutcomeFail,
+		fmt.Sprintf("spec.%s must contain a %q instance when the map is non-empty", service, v2.DefaultInstanceName)), true
+}
+
+// podLocalManifestResult skips the server manifest check for a file:// repository.
+// That path is resolved inside the operator pod (the air-gapped setup mounts the
+// manifest there), so a lookup on this machine can't show the version is unpublished.
+func podLocalManifestResult(checkName string, spec any) (preflight.Result, bool) {
+	wandbSpec, ok := spec.(*v2.WeightsAndBiasesSpec)
+	if !ok || wandbSpec == nil || checkName != preflight.ServerManifestCheck ||
+		!strings.HasPrefix(wandbSpec.Wandb.ManifestRepository, "file:") {
+		return preflight.Result{}, false
+	}
+	return preflight.NewResult(checkName, preflight.OutcomeSkipped,
+		"notice: file:// manifest repositories are read inside the operator pod and can't be verified from this machine"), true
 }
 
 // RunChecks plans and runs every matching check that doesn't create resources. It never asks for confirmation, so
@@ -384,7 +477,20 @@ func decodeInto(value, spec any) error {
 // RequiringConfirmation and ExecuteChecks use it so a skipped check is never
 // confirmed nor run.
 func skipList(cr *unstructured.Unstructured) map[string]bool {
-	return preflight.ParseSkipList(cr.GetAnnotations()[preflight.SkipPreflightsAnnotation])
+	skip := preflight.ParseSkipList(cr.GetAnnotations()[preflight.SkipPreflightsAnnotation])
+	// The operator replaced the original combined ClickHouse and object-store
+	// checks with explicit variants. Preserve the retired names as aliases so an
+	// existing skipPreflights annotation behaves the same in WSM and reconcile.
+	if skip[preflight.ExternalClickHouseCheck] {
+		skip[preflight.ExternalClickHouseNonReplicatedCheck] = true
+		skip[preflight.ExternalClickHouseReplicatedCheck] = true
+	}
+	if skip[preflight.ExternalObjectStoreCheck] {
+		skip[preflight.ExternalObjectStoreS3Check] = true
+		skip[preflight.ExternalObjectStoreGCSCheck] = true
+		skip[preflight.ExternalObjectStoreAzureCheck] = true
+	}
+	return skip
 }
 
 // collapse lets a passing check stand in for an unreachable failure of a check it covers on the same FieldPath.

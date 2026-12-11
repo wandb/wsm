@@ -2,17 +2,25 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/signal"
+	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/spf13/cobra"
 	operatorPreflight "github.com/wandb/operator/pkg/preflight"
 	"github.com/wandb/wsm/pkg/kubectl"
+	"github.com/wandb/wsm/pkg/operator"
 	"github.com/wandb/wsm/pkg/preflight"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
+
+var gitDescribeVersion = regexp.MustCompile(`-\d+-g[0-9a-f]+(?:-dirty)?$`)
 
 func init() {
 	rootCmd.AddCommand(PreflightCmd())
@@ -24,13 +32,13 @@ func init() {
 // checks land on `go get`.
 func PreflightCmd() *cobra.Command {
 	var (
-		kubeContext               string
-		namespace                 string
-		offline                   bool
-		operatorVersion           string
-		operatorNamespace         string
-		acknowledgeLegacyTakeover bool
-		verbose                   bool
+		kubeContext           string
+		namespace             string
+		offline               bool
+		releaseCompatibility  preflightReleaseFlags
+		objectStoreWriteProbe bool
+		optionalComponents    optionalComponentFlags
+		verbose               bool
 	)
 
 	cmd := &cobra.Command{
@@ -50,8 +58,9 @@ func PreflightCmd() *cobra.Command {
 		  them report SKIPPED). Static checks and connection checks to external services and
 		  the manifest registry still run from this machine.
 
-		  The server manifest is pulled with your Docker credentials (docker login). Pass
-		  --operator-version to also check the manifest's required operator version.
+		  The server manifest and operator-chart tag are checked with your Docker
+		  credentials (docker login). The operator image defaults to the selected chart
+		  version and can be overridden with --operator-version.
 
 		  Checks run from the machine running wsm, not from inside the cluster. An endpoint
 		  reachable only from the cluster network (e.g. *.svc, private VPC hosts) may FAIL here
@@ -76,13 +85,14 @@ func PreflightCmd() *cobra.Command {
 			if namespace != "" {
 				cr.SetNamespace(namespace)
 			}
-			runs, err := runPreflight(cmd.Context(), cr, preflight.ExecOptions{
-				Offline:                      offline,
-				OperatorVersion:              operatorVersion,
-				OperatorNamespace:            operatorNamespace,
-				RegistryAuth:                 preflight.DockerRegistryAuth(),
-				LegacyCRTakeoverAcknowledged: acknowledgeLegacyTakeover,
-			})
+			opts := releaseCompatibility.execOptions(cmd)
+			opts.Offline = offline
+			if !offline {
+				opts.HelmApplyMode = releaseCompatibility.helmApplyMode()
+			}
+			opts.ObjectStoreWriteProbe = objectStoreWriteProbe
+			opts.OptionalComponents = optionalComponents.config()
+			runs, err := runPreflight(cmd.Context(), cr, opts)
 			if err != nil {
 				return err
 			}
@@ -97,15 +107,116 @@ func PreflightCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&kubeContext, "context", "", "Kubeconfig context used for cluster reads, Helm release inspection, and Secret-backed values")
+	cmd.Flags().StringVar(&kubeContext, "context", "", "Kubeconfig context used to resolve Secret-backed values (valueFrom.secretKeyRef)")
 	cmd.Flags().StringVar(&namespace, "wandb-namespace", "", "Namespace the CR will be deployed to; overrides metadata.namespace and is where referenced Secrets are read (default: the CR's metadata.namespace)")
 	cmd.Flags().BoolVar(&offline, "offline", false, "Don't contact the cluster: skip cluster checks and don't read Secrets; static and connection checks still run")
-	cmd.Flags().StringVar(&operatorVersion, "operator-version", "", "Operator version the CR will run under, checked against the server manifest's requiredOperatorVersion (default: not checked)")
-	cmd.Flags().StringVar(&operatorNamespace, "operator-namespace", "wandb-operators", "Namespace containing the wandb-operator Helm release")
-	cmd.Flags().BoolVar(&acknowledgeLegacyTakeover, "acknowledge-legacy-takeover", false, "Acknowledge that installing v2 immediately converts and takes over an existing v1 CR")
+	releaseCompatibility.addFlags(cmd)
+	cmd.Flags().BoolVar(&objectStoreWriteProbe, "object-store-write-probe", false, "Run the optional external object-store write/read/delete probe")
+	optionalComponents.addFlags(cmd)
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Print actionable warnings, notices, and failure explanations after the summary")
 
 	return cmd
+}
+
+// preflightReleaseFlags are the release inputs shared by standalone and
+// conversion preflight. Cobra's Changed state distinguishes the built-in chart
+// default from a chart version the user explicitly selected.
+type preflightReleaseFlags struct {
+	operatorVersion         string
+	operatorChartVersion    string
+	operatorChartRepository string
+	operatorChartPlainHTTP  bool
+	operatorNamespace       string
+	acknowledgeTakeover     bool
+}
+
+func (f *preflightReleaseFlags) addFlags(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&f.operatorVersion, "operator-version", "", "Operator image version; defaults to --operator-chart-version")
+	cmd.Flags().StringVar(&f.operatorChartVersion, "operator-chart-version", defaultOperatorChartVersion, "Operator chart version checked for release compatibility (a leading v is accepted)")
+	cmd.Flags().StringVar(&f.operatorChartRepository, "operator-chart-repository", "", "Operator chart OCI repository; defaults to the CR image-registry mirror or the public W&B repository")
+	cmd.Flags().BoolVar(&f.operatorChartPlainHTTP, "operator-chart-plain-http", false, "Use plain HTTP for the operator chart registry lookup only (e.g. a mirror populated with wsm registry mirror --plain-http)")
+	cmd.Flags().StringVar(&f.operatorNamespace, "operator-namespace", "wandb-operators", "Namespace of the installed operator Helm release, checked by helmApplyModeCheck")
+	cmd.Flags().BoolVar(&f.acknowledgeTakeover, "acknowledge-legacy-takeover", false, "Acknowledge that an existing v1 W&B CR is converted and taken over immediately when the v2 operator is installed")
+}
+
+func (f preflightReleaseFlags) execOptions(cmd *cobra.Command) preflight.ExecOptions {
+	chartVersion := f.operatorChartVersion
+	if f.operatorVersion != "" && !cmd.Flags().Changed("operator-chart-version") {
+		chartVersion = f.operatorVersion
+	}
+	operatorVersion := f.operatorVersion
+	if operatorVersion == "" {
+		operatorVersion = chartVersion
+	}
+	return preflight.ExecOptions{
+		OperatorVersion:         operatorVersion,
+		OperatorChartVersion:    chartVersion,
+		OperatorChartRepository: f.operatorChartRepository,
+		OperatorChartPlainHTTP:  f.operatorChartPlainHTTP,
+		WSMVersion:              preflightWSMVersion(version),
+		RegistryAuth:            preflight.DockerRegistryAuth(),
+
+		LegacyCRTakeoverAcknowledged: f.acknowledgeTakeover,
+	}
+}
+
+// operatorReleaseApplyMethod is swapped in tests so they don't need a cluster.
+var operatorReleaseApplyMethod = operator.OperatorReleaseApplyMethod
+
+// helmApplyMode reads the installed operator release for helmApplyModeCheck. The
+// upgrade settings are the ones pkg/operator's DeployOperator uses.
+func (f preflightReleaseFlags) helmApplyMode() *operatorPreflight.HelmApplyModeContext {
+	mode := &operatorPreflight.HelmApplyModeContext{
+		ReleaseName:      operator.OperatorReleaseName,
+		ReleaseNamespace: f.operatorNamespace,
+		UpgradeApplyMode: operator.OperatorUpgradeApplyMode,
+		ForceConflicts:   operator.OperatorUpgradeForceConflicts,
+	}
+	found, applyMethod, err := operatorReleaseApplyMethod(f.operatorNamespace)
+	if err != nil {
+		mode.ReleaseLookupFailure = err.Error()
+		return mode
+	}
+	mode.ReleaseFound = found
+	mode.ReleaseApplyMethod = applyMethod
+	return mode
+}
+
+// preflightWSMVersion keeps release builds comparable while treating `go run`
+// and git-describe development strings as development builds rather than bad releases.
+func preflightWSMVersion(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if strings.HasSuffix(raw, "-dirty") || gitDescribeVersion.MatchString(raw) {
+		return "dev"
+	}
+	normalized := strings.TrimPrefix(raw, "v")
+	if _, err := semver.StrictNewVersion(normalized); err != nil {
+		return "dev"
+	}
+	return raw
+}
+
+// optionalComponentFlags captures the effective Helm settings needed by
+// optionalComponentConsistencyCheck. Both preflight entry points use the same
+// flag definitions so standalone and conversion checks evaluate the same input.
+type optionalComponentFlags struct {
+	mocoEnabled    bool
+	redisEnabled   bool
+	seaweedEnabled bool
+}
+
+func (f *optionalComponentFlags) addFlags(cmd *cobra.Command) {
+	cmd.Flags().BoolVar(&f.mocoEnabled, "moco-enabled", true, "Effective moco.enabled Helm value used by optional-component consistency checks")
+	cmd.Flags().BoolVar(&f.redisEnabled, "redis-operator-enabled", true, "Effective redis-operator.enabled Helm value used by optional-component consistency checks")
+	cmd.Flags().BoolVar(&f.seaweedEnabled, "seaweedfs-operator-enabled", true, "Effective seaweedfs-operator.enabled Helm value used by optional-component consistency checks")
+}
+
+func (f optionalComponentFlags) config() *operatorPreflight.OptionalComponentConfig {
+	return &operatorPreflight.OptionalComponentConfig{
+		MOCOEnabled:              f.mocoEnabled,
+		RedisOperatorEnabled:     f.redisEnabled,
+		SeaweedFSOperatorEnabled: f.seaweedEnabled,
+	}
 }
 
 // runPreflight asks once for all checks that create resources. Declining skips
@@ -130,7 +241,15 @@ func runPreflight(ctx context.Context, cr *unstructured.Unstructured, opts prefl
 		fmt.Println()
 	}
 
-	return preflight.ExecuteChecks(ctx, cr, plan, opts), nil
+	// Installed after the prompt so Ctrl+C at "Run them?" still exits. Cancelling ctx
+	// lets a running probe pod's deferred delete run before we return.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	runs := preflight.ExecuteChecks(ctx, cr, plan, opts)
+	if ctx.Err() != nil {
+		return nil, errors.New("preflight interrupted")
+	}
+	return runs, nil
 }
 
 func joinResourceReqs(reqs []operatorPreflight.ResourceReq) string {

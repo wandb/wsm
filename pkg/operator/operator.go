@@ -916,6 +916,45 @@ type OpenShiftConfig struct {
 	AdjustedOperators []string // managed-service operators whose fixed IDs were nulled
 }
 
+const (
+	// OperatorReleaseName is the Helm release wsm installs the operator chart as.
+	OperatorReleaseName = "wandb-operator"
+	// OperatorUpgradeApplyMode and OperatorUpgradeForceConflicts are the Helm upgrade
+	// settings DeployOperator uses; helmApplyModeCheck validates against the same values.
+	OperatorUpgradeApplyMode      = "auto"
+	OperatorUpgradeForceConflicts = true
+)
+
+// OperatorReleaseApplyMethod reports whether the operator Helm release is
+// installed in namespace and the apply method Helm stored for it: "csa", "ssa",
+// or "" for releases written before Helm recorded one.
+func OperatorReleaseApplyMethod(namespace string) (found bool, applyMethod string, err error) {
+	settings := cli.New()
+	settings.SetNamespace(namespace)
+	settings.KubeContext = kubectl.GetContext()
+
+	actionConfig, err := initActionConfig(settings)
+	if err != nil {
+		return false, "", fmt.Errorf("failed to initialize action config: %w", err)
+	}
+	exists, err := checkReleaseExists(actionConfig, OperatorReleaseName)
+	if err != nil {
+		return false, "", fmt.Errorf("failed to check operator release: %w", err)
+	}
+	if !exists {
+		return false, "", nil
+	}
+	rel, err := action.NewGet(actionConfig).Run(OperatorReleaseName)
+	if err != nil {
+		return false, "", fmt.Errorf("failed to read operator release %q: %w", OperatorReleaseName, err)
+	}
+	release, ok := rel.(*v1.Release)
+	if !ok {
+		return false, "", fmt.Errorf("unexpected release type for %q", OperatorReleaseName)
+	}
+	return true, release.ApplyMethod, nil
+}
+
 // GetOperatorOpenShiftConfig reads the installed operator release and reports its
 // OpenShift settings. Returns nil when the operator is not installed in namespace.
 func GetOperatorOpenShiftConfig(namespace string) (*OpenShiftConfig, error) {

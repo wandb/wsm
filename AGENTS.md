@@ -26,7 +26,7 @@ make lint-fix       # golangci-lint --fix
 make safe-update-deps  # go get -u ./... && go mod tidy
 ```
 
-Go **1.27.4** is required (matches `go.mod` and CI). On macOS the Makefile sets `CGO_LDFLAGS=-Wl,-w` to suppress linker warnings from the `containers/image` dependency.
+Go **1.27.5** is required (matches `go.mod` and CI). On macOS the Makefile sets `CGO_LDFLAGS=-Wl,-w` to suppress linker warnings from the `containers/image` dependency.
 
 `make build` and `make test` use `CGO_ENABLED=0` and the `containers_image_openpgp` tag. Use `GOWORK=off` to verify against the pinned dependencies when a local workspace is active. Registry transport tests open loopback listeners. The untagged `make lint` path uses gpgme, which CI installs.
 

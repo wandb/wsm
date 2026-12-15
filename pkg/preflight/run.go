@@ -85,6 +85,9 @@ type ExecOptions struct {
 	// OptionalComponents contains the effective Helm values for optional bundled
 	// operators. Nil makes the operator's consistency check report skipped.
 	OptionalComponents *preflight.OptionalComponentConfig
+	// IsolationNamespaces is the effective operator --isolation-namespaces
+	// setting. Empty means the operator watches every namespace.
+	IsolationNamespaces []string
 	// ObjectStoreWriteProbe opts external object-store checks into a temporary
 	// write/read/delete cycle. False keeps them read-only.
 	ObjectStoreWriteProbe bool
@@ -204,6 +207,7 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		WSMVersion:              opts.WSMVersion,
 		RegistryAuth:            opts.RegistryAuth,
 		OptionalComponents:      opts.OptionalComponents,
+		IsolationNamespaces:     slices.Clone(opts.IsolationNamespaces),
 		ObjectStoreWriteProbe:   opts.ObjectStoreWriteProbe,
 	}
 	var crSpec v2.WeightsAndBiasesSpec

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -97,6 +98,7 @@ func TestPreflightEntryPointsExposeReleaseFlags(t *testing.T) {
 			"operator-chart-repository",
 			"operator-chart-plain-http",
 			"operator-namespace",
+			"isolation-namespaces",
 			"acknowledge-legacy-takeover",
 			"verbose",
 		} {
@@ -104,6 +106,19 @@ func TestPreflightEntryPointsExposeReleaseFlags(t *testing.T) {
 				t.Errorf("%s command does not define --%s", commandName, flagName)
 			}
 		}
+	}
+}
+
+func TestPreflightIsolationNamespaces(t *testing.T) {
+	var flags preflightReleaseFlags
+	cmd := &cobra.Command{Use: "test"}
+	flags.addFlags(cmd)
+	if err := cmd.ParseFlags([]string{"--isolation-namespaces", "wandb,databases,storage"}); err != nil {
+		t.Fatalf("ParseFlags: %v", err)
+	}
+
+	if got, want := flags.execOptions(cmd).IsolationNamespaces, []string{"wandb", "databases", "storage"}; !slices.Equal(got, want) {
+		t.Errorf("IsolationNamespaces = %v, want %v", got, want)
 	}
 }
 

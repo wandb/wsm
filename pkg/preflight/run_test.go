@@ -305,6 +305,9 @@ func TestExecuteChecksOfflineSkipsClusterChecks(t *testing.T) {
 		if r.Result.Outcome != want[i] {
 			t.Errorf("%s outcome = %q, want %q", r.Result.Check, r.Result.Outcome, want[i])
 		}
+		if wantByCaller := r.Result.Check == "cluster"; r.SkippedByCaller != wantByCaller {
+			t.Errorf("%s SkippedByCaller = %v, want %v", r.Result.Check, r.SkippedByCaller, wantByCaller)
+		}
 	}
 }
 
@@ -927,8 +930,8 @@ func TestExecuteChecksReportsDeclinedResourceCreateChecksSkipped(t *testing.T) {
 		t.Fatalf("got %d results for %d declined runs", len(runs), len(plan))
 	}
 	for _, r := range runs {
-		if r.Result.Outcome != operatorPreflight.OutcomeSkipped || !strings.Contains(r.Result.Message, "declined") {
-			t.Errorf("%s = %s %q, want skipped as declined", r.Result.Check, r.Result.Outcome, r.Result.Message)
+		if r.Result.Outcome != operatorPreflight.OutcomeSkipped || !strings.Contains(r.Result.Message, "declined") || !r.SkippedByCaller {
+			t.Errorf("%s = %s %q (SkippedByCaller %v), want skipped as declined", r.Result.Check, r.Result.Outcome, r.Result.Message, r.SkippedByCaller)
 		}
 	}
 }

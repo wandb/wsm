@@ -1003,7 +1003,7 @@ Access is one or more of `readOnly`, `readWrite` and `resourceCreate`. The check
 1. **Confirmation.** If any check that will actually run needs `resourceCreate` access, `wsm` lists those checks once and asks `Run them?`. Declining reports those checks as `SKIPPED`, counted in the summary, while the remaining checks continue. Checks skipped by
    `--offline` or by the `skipPreflights` annotation never trigger the prompt.
 2. **Results.** Each result prints as `[OUTCOME] <check>`, where the outcome is `PASS`, `FAIL`, `UNKNOWN` (inconclusive, e.g. a referenced Secret cannot be read) or `SKIPPED`.
-3. **Summary.** WSM prints the numbers of passed, skipped and failed checks. `UNKNOWN` is counted as failed because both outcomes make the command exit non-zero. With `--verbose`, actionable warnings, notices and failure explanations appear after the summary; routine success and skip messages remain hidden.
+3. **Summary.** WSM prints the numbers of passed, skipped and failed checks. `UNKNOWN` is counted as failed because both outcomes make the command exit non-zero. With `--verbose`, actionable warnings, notices, failure explanations and skip reasons appear after the summary, such as workload identity that only W&B pods can verify. Routine success messages and skips you asked for (`--offline`, a declined prompt, `skipPreflights`) remain hidden.
 
 Use `--offline` to exercise local selection and validation checks without reaching Kubernetes. Connection checks using literal endpoints can still contact those endpoints; list them in the `skipPreflights` annotation when a fully local run is required.
 

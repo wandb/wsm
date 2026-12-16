@@ -329,6 +329,15 @@ func verbosePreflightDetails(runs []preflight.CheckRun) []string {
 				details = append(details, fmt.Sprintf("failure: %s (%s): %s",
 					run.Result.Check, run.FieldPath, message))
 			}
+		case operatorPreflight.OutcomeSkipped:
+			// The skip reason tells the user what was not verified here, e.g. workload
+			// identity that only W&B pods can check. Skips the user asked for and
+			// skips covered by another check (noticed below) are left out.
+			message := strings.TrimSpace(run.Result.Message)
+			if message != "" && !run.SkippedByCaller && run.Result.CoveredBy == "" {
+				details = append(details, fmt.Sprintf("skipped: %s (%s): %s",
+					run.Result.Check, run.FieldPath, message))
+			}
 		default:
 			if message := actionablePreflightMessage(run.Result.Message); message != "" {
 				details = append(details, message)

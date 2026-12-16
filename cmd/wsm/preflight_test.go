@@ -21,11 +21,12 @@ func TestFormatPreflightResultsConcise(t *testing.T) {
 		"[PASS] backendSelectionCheck\n" +
 		"[PASS] optionalComponentConsistencyCheck\n" +
 		"[SKIPPED] clusterCheck\n" +
+		"[SKIPPED] externalObjectStoreGCSCheck\n" +
 		"[FAIL] externalMysqlCheck\n" +
 		"[UNKNOWN] discoveryCheck\n" +
 		"[SKIPPED] externalRedisCheck\n" +
 		"\n" +
-		"Preflight summary: 2 passed, 2 skipped, 2 failed\n"
+		"Preflight summary: 2 passed, 3 skipped, 2 failed\n"
 	if got != want {
 		t.Fatalf("formatPreflightResults() =\n%s\nwant:\n%s", got, want)
 	}
@@ -49,7 +50,8 @@ func TestFormatPreflightResultsVerboseActionableDetails(t *testing.T) {
 	got := formatPreflightResults(preflightOutputTestRuns(), true)
 
 	for _, want := range []string{
-		"Preflight summary: 2 passed, 2 skipped, 2 failed\n",
+		"Preflight summary: 2 passed, 3 skipped, 2 failed\n",
+		"skipped: externalObjectStoreGCSCheck (spec.objectStore.default.externalObjectStore): no secretKey; workload identity can only be verified from W&B pods\n",
 		"warning: weaveTrace is enabled and will deploy optional Weave workloads\n",
 		"failure: externalMysqlCheck (spec.mysql.default.externalMysql): cannot connect to mysql.example:3306\n",
 		"failure: discoveryCheck (spec): discovery unavailable\n",
@@ -63,6 +65,7 @@ func TestFormatPreflightResultsVerboseActionableDetails(t *testing.T) {
 	for _, unwanted := range []string{
 		"selected backend: managed",
 		"cluster check not run offline",
+		"skipped: externalRedisCheck",
 	} {
 		if strings.Contains(got, unwanted) {
 			t.Errorf("verbose output contains non-actionable text %q:\n%s", unwanted, got)
@@ -168,6 +171,10 @@ func preflightOutputTestRuns() []preflight.CheckRun {
 		{FieldPath: "spec", Result: operatorPreflight.Result{
 			Check: "clusterCheck", Outcome: operatorPreflight.OutcomeSkipped,
 			Message: "cluster check not run offline",
+		}, SkippedByCaller: true},
+		{FieldPath: "spec.objectStore.default.externalObjectStore", Result: operatorPreflight.Result{
+			Check: "externalObjectStoreGCSCheck", Outcome: operatorPreflight.OutcomeSkipped,
+			Message: "no secretKey; workload identity can only be verified from W&B pods",
 		}},
 		{FieldPath: "spec.mysql.default.externalMysql", Result: operatorPreflight.Result{
 			Check: "externalMysqlCheck", Outcome: operatorPreflight.OutcomeFail,

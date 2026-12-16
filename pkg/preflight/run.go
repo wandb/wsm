@@ -30,6 +30,10 @@ const Available = true
 type CheckRun struct {
 	FieldPath string
 	Result    preflight.Result
+	// SkippedByCaller marks a check skipped because the caller asked for it: listed
+	// in skipPreflights, a cluster check under Offline, or a declined resourceCreate
+	// check. Its skip reason tells the user nothing new.
+	SkippedByCaller bool
 }
 
 // ReadCR parses CR YAML and requires apps.wandb.com/v2 with a spec object.
@@ -284,10 +288,12 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		switch spec := p.Check.NewSpec(); {
 		case skip[name]:
 			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeSkipped}
+			run.SkippedByCaller = true
 		case unmetDependency(p.Check, passed) != "":
 			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeSkipped, Message: "requires " + unmetDependency(p.Check, passed) + " to pass"}
 		case !willRun(p.Check, opts):
 			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeSkipped, Message: notRunReason(p.Check, opts)}
+			run.SkippedByCaller = true
 		case decodeInto(p.value, spec) != nil:
 			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeUnknown, Message: fmt.Sprintf("cannot decode %s", p.FieldPath)}
 		default:

@@ -28,7 +28,7 @@ wsm deploy-v2 operator [flags]
 |------|---------|-------------|
 | `--context` | — | **Required.** Name of the kubeconfig context to use |
 | `--setup-k8s-cluster` | `false` | Create a Kind cluster before deploying |
-| `--cluster-name` | `kind` | Name of the Kind cluster (used with `--setup-k8s-cluster`) |
+| `--cluster-name` | From `--context` | Name of the Kind cluster to create or reuse with `--setup-k8s-cluster`. For a new cluster, it must match the name after `kind-` in the context. |
 | `--workers` | `0` | Number of Kind worker nodes |
 | `--kind-node-image` | upstream pinned image | Kind node image, e.g. `myreg.example.com/kindest/node:v1.35.1@sha256:…` (only used with `--setup-k8s-cluster`) |
 | `--operator-chart-version` | `2.0.0-beta.10` | Operator Helm chart version (a leading `v` is accepted) |
@@ -38,7 +38,7 @@ wsm deploy-v2 operator [flags]
 | `--operator-namespace` | `wandb-operators` | Namespace for the operator |
 | `--install-cert-manager` | `auto` | Cert-manager install mode: `auto`, `true`, `false` |
 | `--install-nginx-gateway` | `auto` | Nginx-gateway-fabric install mode: `auto` (reuse an existing install, never upgrade it), `true` (install, or upgrade an existing release to the pinned version together with its CRDs and the Gateway API CRDs), `false`. See [Upgrade nginx-gateway-fabric](../operations/managing.md#upgrade-nginx-gateway-fabric). |
-| `--install-kube-state-metrics` | `false` | kube-state-metrics install mode, applied **only when `--observability-mode=full`**: `false` (default — wsm won't install or remove KSM, and `kube_*` metrics aren't collected), `auto` (detect an existing KSM anywhere in the cluster and reuse it, otherwise install one), `true` (force install). When wsm manages KSM (`auto`/`true`) it installs into its own `kube-state-metrics` namespace and also enables the operator chart's KSM scrape (`telemetry.scrape.kubeStateMetrics`, off by default in the chart) so the `kube_*` metrics are actually collected. `false` is fully hands-off: if a prior `auto`/`true` run installed KSM, switching back to `false` leaves it in place — remove it with `destroy --include-kube-state-metrics` or `cluster cleanup`. Automatic teardown of a wsm-installed KSM only happens when a later run drops the observability mode below `full` (the scrape is also turned back off then). A customer's own KSM is never touched. |
+| `--install-kube-state-metrics` | `false` | kube-state-metrics install mode, applied **only when `--observability-mode=full`**: `false` (default — wsm won't install or remove KSM, and `kube_*` metrics aren't collected), `auto` (detect an existing KSM anywhere in the cluster and reuse it, otherwise install one), `true` (force install). When wsm manages KSM (`auto`/`true`) it installs into its own `kube-state-metrics` namespace and also enables the operator chart's KSM scrape (`telemetry.scrape.kubeStateMetrics`, off by default in the chart) so the `kube_*` metrics are actually collected. `false` is fully hands-off: if a prior `auto`/`true` run installed KSM, switching back to `false` leaves it in place — remove it with `destroy --include-kube-state-metrics` or `cluster cleanup`. WSM removes its own installation when leaving `full` with `auto` or `true`. Omitting the flag preserves the installed scrape setting in `full` mode. A customer's own KSM is never touched. |
 | `--enable-gateway-api` | `true` | Enable Gateway API support in cert-manager |
 | `--include-cr` | `false` | Also deploy the WeightsAndBiases CR in this run. Left off, this command installs only the operator stack (phase 1) and you run `wsm deploy-v2 wandb deploy` separately (phase 2). When set, all `wsm deploy-v2 wandb deploy` CR flags apply here too. |
 | `--mirror-registry` | — | Pull every chart and image from this registry (e.g. `harbor.corp:5443`), and set the per-subchart Helm image values so the managed-service operators pull from it. The managed data-plane images (incl. the Kafka/Bufstream broker) keep upstream refs and reach the mirror via each node's container-runtime registry mirror — not this flag. Populate it first with `wsm registry mirror --to <same-host>`. See [On-Prem Deployment](../deployment/on-prem.md). |
@@ -64,7 +64,9 @@ wsm deploy-v2 operator [flags]
 
 #### Separate installation and upgrades
 
-By default, `operator` installs the shared services and skips instance files and overrides. Use `wsm deploy-v2 wandb deploy` to create an instance afterward, or pass `--include-cr` to do both in one run.
+By default, `operator` installs the shared services and skips instance files and overrides. Use `wsm deploy-v2 wandb deploy` to create an instance afterward, or pass `--include-cr` to do both in one run. The instance namespace can differ from the existing telemetry namespace. Adding an instance does not move the stack or extend its collection coverage.
+
+For a version-only upgrade, use the same context and operator namespace. Omitted flags retain the installed telemetry mode, forwarding settings, OpenShift profile, operator pull policy and Watchtower grants. Pass explicit values to change them. If the forwarding destination changes, replace existing headers explicitly to avoid sending them to a different service. For a mirrored installation, repeat `--mirror-registry` and any registry trust settings so WSM can fetch the selected chart.
 
 #### Examples
 
@@ -107,7 +109,7 @@ wsm deploy-v2 operator --context prod --observability-mode forward \
 
 ### `wsm deploy-v2 operator openshift-status`
 
-Reports whether the installed operator was deployed with `--openshift`. OpenShift mode isn't reconciled from the CR, so re-running `operator` without `--openshift` silently reverts it — use this to check the current state before an upgrade.
+Reports whether the installed operator was deployed with `--openshift`. WSM preserves this setting on upgrade. Pass `--openshift=false` to disable it.
 
 #### Flags
 

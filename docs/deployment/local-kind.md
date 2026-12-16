@@ -21,6 +21,10 @@ wsm deploy-v2 wandb deploy \
   --context kind-wandb-local
 ```
 
+WSM uses the context passed with `--context`. With `--setup-k8s-cluster`, it verifies that the existing Kind cluster and the context have the same Kubernetes API address. A context alias can point to an existing Kind cluster. If `--cluster-name` is omitted, WSM finds the existing Kind cluster by address. With `--setup-k8s-cluster`, a verified alias uses the same nginx ports and Gateway listeners as the original Kind context.
+
+For a new cluster, use `--context kind-<name>`. You can omit `--cluster-name` or pass the same name. WSM checks the address after Kind creates the context and before it installs anything. WSM can recreate a deleted cluster when its original Kind context still points at a local port that refuses connections.
+
 ### Custom Ports
 
 If ports `8080` and `8443` are in use, specify alternatives:

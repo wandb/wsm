@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -28,6 +30,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"knative.dev/pkg/ptr"
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
@@ -334,7 +338,7 @@ func wandbCreateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := configureKindListener(cmd.Context(), obj.Unstructured); err != nil {
+			if err := configureKindListener(cmd.Context(), obj.Unstructured, strings.HasPrefix(kubectl.GetContext(), "kind-")); err != nil {
 				return err
 			}
 			return deployWandbCR(cmd.Context(), obj)
@@ -380,7 +384,6 @@ flags also configure the operator install itself.`,
 			opts.installNginxGatewayMode = strings.ToLower(strings.TrimSpace(opts.installNginxGatewayMode))
 			opts.installCertManagerMode = strings.ToLower(strings.TrimSpace(opts.installCertManagerMode))
 			opts.installKubeStateMetricsMode = strings.ToLower(strings.TrimSpace(opts.installKubeStateMetricsMode))
-			telemetryConfig := telemetryConfigFrom(cmd)
 			if err := validateKubeStateMetricsInstallMode(opts.installKubeStateMetricsMode); err != nil {
 				return err
 			}
@@ -389,8 +392,11 @@ flags also configure the operator install itself.`,
 			default:
 				return fmt.Errorf("invalid --install-nginx-gateway %q (expected: auto, true, false)", opts.installNginxGatewayMode)
 			}
-			if telemetryConfig.Mode == telemetry.ModeForward && telemetryConfig.ForwardEndpoint == "" {
-				return fmt.Errorf("--observability-mode=forward requires --observability-forward-endpoint")
+			if opts.setupCluster && f.telemetryMode == telemetry.ModeForward {
+				endpoint, _ := cmd.Flags().GetString("observability-forward-endpoint")
+				if endpoint == "" {
+					return errors.New("--observability-mode=forward requires --observability-forward-endpoint")
+				}
 			}
 			operatorPullPolicy, err := operator.ParseImagePullPolicy(operatorImagePullPolicy)
 			if err != nil {
@@ -407,7 +413,6 @@ flags also configure the operator install itself.`,
 				f.wandbNamespace = obj.GetNamespace()
 			}
 
-			opts.chart.Telemetry = telemetryConfig
 			opts.chart.ImagePullPolicy = operatorPullPolicy
 			opts.chart.ImagePullSecrets = f.imagePullSecrets
 			opts.chart.TelemetryNamespace = f.wandbNamespace
@@ -429,7 +434,7 @@ flags also configure the operator install itself.`,
 			if includeCR {
 				fmt.Println("Access your W&B instance:")
 				if opts.setupCluster {
-					fmt.Printf("  • Kubectl context: kind-%s\n", opts.clusterName)
+					fmt.Printf("  • Kubectl context: %s\n", kubectl.GetContext())
 				}
 				fmt.Printf("  • Namespace: %s\n", f.wandbNamespace)
 				fmt.Printf("  • Status: kubectl get wandb -n %s\n", f.wandbNamespace)
@@ -443,7 +448,7 @@ flags also configure the operator install itself.`,
 	}
 
 	cmd.Flags().BoolVar(&flags.setupCluster, "setup-k8s-cluster", false, "Setup a Kind cluster before deploying")
-	cmd.Flags().StringVar(&flags.clusterName, "cluster-name", "kind", "Name of the Kind cluster (only used with --setup-k8s-cluster)")
+	cmd.Flags().StringVar(&flags.clusterName, "cluster-name", "", "Name of the Kind cluster (defaults to the cluster selected by --context)")
 	cmd.Flags().IntVar(&flags.workers, "workers", 0, "Number of worker nodes (only used with --setup-k8s-cluster)")
 	cmd.Flags().StringVar(&flags.kindNodeImage, "kind-node-image", "", "Kind node image to use, e.g. myreg.example.com/kindest/node:v1.35.1@sha256:... (defaults to the upstream pinned image; only used with --setup-k8s-cluster)")
 
@@ -722,84 +727,88 @@ func performDeploy(cmd *cobra.Command, opts deployOptions, obj *preparedInstance
 	ctx := cmd.Context()
 	chart := &opts.chart
 	mirror := chart.Mirror
-	// KSM only makes sense with the in-cluster telemetry stack (full). A bare =false
-	// is hands-off: wsm neither installs nor removes it.
-	manageKubeStateMetrics := opts.installKubeStateMetricsMode != operator.KubeStateMetricsInstallModeFalse
-	installKubeStateMetrics := manageKubeStateMetrics && chart.Telemetry.Mode == telemetry.ModeFull
+	if len(validation.IsDNS1123Label(chart.TelemetryNamespace)) != 0 || len(validation.IsDNS1123Label(chart.Namespace)) != 0 {
+		return errors.New("invalid Operator or telemetry namespace")
+	}
 
-	// Turn on the operator chart's KSM scrape (off by default) whenever we're
-	// managing KSM under full, so its kube_* metrics actually get collected.
-	chart.Telemetry.ScrapeKubeStateMetrics = installKubeStateMetrics
-
-	// Calculate total steps based on flags
-	totalSteps := 2 // Always: ensure cert-manager, deploy operator
+	kindPorts := strings.HasPrefix(kubectl.GetContext(), "kind-")
 	if opts.setupCluster {
+		if err := opts.setupKind(ctx, cmd.Flags().Changed("cluster-name")); err != nil {
+			return err
+		}
+		kindPorts = true
+	}
+
+	previous, err := operator.InstalledOperatorValues(chart.Namespace)
+	if err != nil {
+		return err
+	}
+	changed := cmd.Flags().Changed
+	installed, _ := previous["telemetry"].(map[string]any)
+	installedConfig := telemetry.ParseValues(installed)
+	telemetryConfig, err := telemetryConfigFrom(cmd, installedConfig)
+	if err != nil {
+		return err
+	}
+	if !changed("openshift") {
+		if profile, ok := previous["openshift"].(map[string]any); ok {
+			chart.OpenShift, _ = profile["enabled"].(bool)
+		}
+	}
+	if installedConfig.Mode != telemetry.ModeOff {
+		ns, present := installed["namespace"].(string)
+		if !present {
+			ns = "wandb"
+		} else if ns == "" {
+			ns = chart.Namespace
+		}
+		if len(validation.IsDNS1123Label(ns)) != 0 {
+			return errors.New("invalid installed telemetry namespace")
+		}
+		if ns != chart.TelemetryNamespace && (obj != nil || changed("wandb-namespace")) {
+			fmt.Printf("Keeping shared telemetry in %s. Metric and log collection may not cover %s.\n", ns, chart.TelemetryNamespace)
+		}
+		chart.TelemetryNamespace = ns
+	}
+	manageKubeStateMetrics := opts.installKubeStateMetricsMode != operator.KubeStateMetricsInstallModeFalse
+	installKubeStateMetrics := manageKubeStateMetrics && telemetryConfig.Mode == telemetry.ModeFull
+	if changed("install-kube-state-metrics") || previous == nil {
+		telemetryConfig.ScrapeKubeStateMetrics = installKubeStateMetrics
+	}
+	chart.Telemetry = telemetryConfig
+	installOperator, err := operator.PrepareOperator(ctx, *chart, previous, changed)
+	if err != nil {
+		return err
+	}
+
+	currentStep, totalSteps := 1, 1 // The operator is always installed.
+	if opts.installNginxGatewayMode != nginxGatewayInstallModeFalse {
 		totalSteps++
 	}
-	if opts.installNginxGatewayMode != nginxGatewayInstallModeFalse {
+	if opts.installCertManagerMode != certManagerInstallModeFalse {
 		totalSteps++
 	}
 	if installKubeStateMetrics {
 		totalSteps++
 	}
-	currentStep := 1
-
-	// Step 1: Setup K8s cluster if requested
-	if opts.setupCluster {
-		fmt.Printf("[%d/%d] Setting up cluster (%d workers)...", currentStep, totalSteps, opts.workers)
-		start := time.Now()
-
-		// When the user supplied --mirror-registry --insecure-registry on the
-		// combined --setup-k8s-cluster path, treat that host as insecure for
-		// the new Kind node's containerd too — otherwise kubelet would default
-		// to HTTPS and ImagePullBackOff on every chart pod.
-		insecureRegistryHost := ""
-		if mirror != nil && mirror.Insecure {
-			insecureRegistryHost = mirror.Host
-		}
-		err := performCreateCluster(ctx, opts.clusterName, opts.workers, 8080, 8443, opts.kindNodeImage, insecureRegistryHost)
-		if err != nil {
-			return err
-		}
-
-		fmt.Printf(" ✓ (%s)\n", time.Since(start).Round(time.Second))
-		currentStep++
-	} else {
-		_ = opts.clusterName
+	if obj != nil {
+		totalSteps++
 	}
 
 	// Step: Ensure nginx-gateway-fabric
 	var nginxGateway operator.NginxGatewayResult
 	if opts.installNginxGatewayMode != nginxGatewayInstallModeFalse {
 		fmt.Printf("[%d/%d] Ensuring nginx-gateway-fabric...", currentStep, totalSteps)
-		start := time.Now()
-
-		var err error
-		nginxGateway, err = operator.InstallNginxGateway(ctx, opts.installNginxGatewayMode == nginxGatewayInstallModeAuto, mirror, opts.gatewayCRDURL, opts.skipGatewayCRDs)
+		nginxGateway, err = opts.ensureNginxGateway(ctx, kindPorts)
 		if err != nil {
-			fmt.Println(" ✗")
 			return err
-		}
-
-		if err := operator.WaitForNginxGateway(ctx, 5*time.Minute); err != nil {
-			fmt.Println(" ✗")
-			return err
-		}
-
-		fmt.Printf(" ✓ (%s)\n", time.Since(start).Round(time.Second))
-		if nginxGateway.Reused && nginxGateway.Outdated {
-			if nginxGateway.WsmOwned {
-				fmt.Printf("  ! Reused existing nginx-gateway-fabric %s; wsm pins %s. Rerun with --install-nginx-gateway true to upgrade it.\n", nginxGateway.Version, operator.NginxGatewayVersion)
-			} else {
-				fmt.Printf("  ! Reused nginx-gateway-fabric %s, which wsm did not install; wsm pins %s. Upgrade it through the tool that installed it: see docs/operations/managing.md#upgrade-nginx-gateway-fabric\n", nginxGateway.Version, operator.NginxGatewayVersion)
-			}
 		}
 		currentStep++
 	}
 
 	// A fresh install needs the nginx port mapping before selecting a listener.
 	if obj != nil {
-		if err := configureKindListener(ctx, obj.Unstructured); err != nil {
+		if err := configureKindListener(ctx, obj.Unstructured, kindPorts); err != nil {
 			return err
 		}
 	}
@@ -807,94 +816,22 @@ func performDeploy(cmd *cobra.Command, opts deployOptions, obj *preparedInstance
 	// Step: Ensure cert-manager
 	if opts.installCertManagerMode != certManagerInstallModeFalse {
 		fmt.Printf("[%d/%d] Ensuring cert-manager...", currentStep, totalSteps)
-		start := time.Now()
-
-		switch opts.installCertManagerMode {
-		case certManagerInstallModeAuto:
-			if err := operator.InstallCertManager(ctx, opts.enableGatewayAPI, true, mirror); err != nil {
-				fmt.Println(" ✗")
-				return err
-			}
-		case certManagerInstallModeTrue:
-			if err := operator.InstallCertManager(ctx, opts.enableGatewayAPI, false, mirror); err != nil {
-				fmt.Println(" ✗")
-				return err
-			}
-		case certManagerInstallModeFalse:
-			// Skip installation and only verify cert-manager readiness below.
-		default:
-			fmt.Println(" ✗")
-			return fmt.Errorf("invalid --install-cert-manager value %q (expected: auto, true, false)", opts.installCertManagerMode)
-		}
-
-		if err := operator.WaitForCertManager(ctx, 5*time.Minute); err != nil {
-			fmt.Println(" ✗")
-			if opts.installCertManagerMode == certManagerInstallModeFalse {
-				return fmt.Errorf("cert-manager is not ready and installation is disabled (--install-cert-manager=false): %w", err)
-			}
+		if err := opts.ensureCertManager(ctx); err != nil {
 			return err
 		}
-
-		fmt.Printf(" ✓ (%s)\n", time.Since(start).Round(time.Second))
 		currentStep++
 	}
 
-	// ksmOwned is seeded from the marker so a prior install's ownership survives re-runs;
-	// a customer's own KSM is never marked, so never owned.
-	ksmOwned, err := kubectl.HasDeploymentMarker(ctx, chart.Namespace, "kube-state-metrics")
+	if installKubeStateMetrics {
+		fmt.Printf("[%d/%d] Ensuring kube-state-metrics...", currentStep, totalSteps)
+		currentStep++
+	}
+	ksmOwned, err := opts.ensureKubeStateMetrics(ctx, installKubeStateMetrics)
 	if err != nil {
 		return err
 	}
-	if installKubeStateMetrics {
-		fmt.Printf("[%d/%d] Ensuring kube-state-metrics...", currentStep, totalSteps)
-		start := time.Now()
 
-		var installed bool
-		switch opts.installKubeStateMetricsMode {
-		case operator.KubeStateMetricsInstallModeAuto:
-			installed, err = operator.InstallKubeStateMetrics(ctx, true, mirror, chart.OpenShift)
-		case operator.KubeStateMetricsInstallModeTrue:
-			installed, err = operator.InstallKubeStateMetrics(ctx, false, mirror, chart.OpenShift)
-		default:
-			fmt.Println(" ✗")
-			return fmt.Errorf("invalid --install-kube-state-metrics value %q (expected: auto, true, false)", opts.installKubeStateMetricsMode)
-		}
-		if err != nil {
-			fmt.Println(" ✗")
-			return err
-		}
-		if installed {
-			if err := operator.WaitForKubeStateMetrics(ctx, 5*time.Minute); err != nil {
-				fmt.Println(" ✗")
-				return err
-			}
-			ksmOwned = true
-		}
-
-		fmt.Printf(" ✓ (%s)\n", time.Since(start).Round(time.Second))
-		currentStep++
-	} else if manageKubeStateMetrics && ksmOwned {
-		// Downgraded from full: uninstall the KSM wsm installed so no orphan remains.
-		// Gated on ownership, so a customer's own KSM is never touched.
-		fmt.Print("→ Removing kube-state-metrics (observability-mode no longer full)...")
-		if _, err := operator.DeleteKubeStateMetrics(ctx); err != nil {
-			fmt.Println(" ✗")
-			return err
-		}
-		// Release ownership right away so a later step failing can't leave the marker
-		// claiming a KSM we already uninstalled.
-		if err := kubectl.DeleteDeploymentMarker(ctx, chart.Namespace, "kube-state-metrics"); err != nil {
-			fmt.Println(" ✗")
-			return err
-		}
-		ksmOwned = false
-		fmt.Println(" ✓")
-	} else if chart.Telemetry.Mode == telemetry.ModeFull {
-		// full telemetry but KSM disabled: warn that kube_* metrics won't be collected.
-		fmt.Println("→ Skipping kube-state-metrics (--install-kube-state-metrics=false); kube_* metrics won't be collected")
-	}
-
-	// Step: Create infra-operators wandbNamespace
+	// Create the operator namespace before recording ownership.
 	if err := operator.CreateNamespace(ctx, chart.Namespace); err != nil {
 		return err
 	}
@@ -907,17 +844,15 @@ func performDeploy(cmd *cobra.Command, opts deployOptions, obj *preparedInstance
 		}
 	}
 
-	// Fail fast on an arch the operator image can't run on, before we start the
-	// (long) operator install only to watch its crd-installer SIGSEGV.
 	if err := checkOperatorArch(ctx, chart.ChartVersion, opts.allowUnsupportedArch); err != nil {
 		return err
 	}
 
-	// Step 4: Deploy W&B operator
+	// Deploy the W&B operator.
 	fmt.Printf("[%d/%d] Deploying Required operators...", currentStep, totalSteps)
 	start := time.Now()
 
-	if err := chart.Deploy(ctx); err != nil {
+	if err := installOperator(); err != nil {
 		fmt.Println(" ✗")
 		return err
 	}
@@ -948,9 +883,6 @@ func performDeploy(cmd *cobra.Command, opts deployOptions, obj *preparedInstance
 	if nginxGateway.WsmOwned {
 		markers = append(markers, "nginx-gateway")
 	}
-	if ksmOwned {
-		markers = append(markers, "kube-state-metrics")
-	}
 	for _, component := range markers {
 		if err := kubectl.AddDeploymentMarker(ctx, chart.Namespace, component); err != nil {
 			fmt.Println(" ✗")
@@ -962,7 +894,6 @@ func performDeploy(cmd *cobra.Command, opts deployOptions, obj *preparedInstance
 	currentStep++
 
 	if obj != nil {
-		// Step 5: Create W&B instance
 		fmt.Printf("[%d/%d] Creating W&B instance...", currentStep, totalSteps)
 		start = time.Now()
 
@@ -975,6 +906,265 @@ func performDeploy(cmd *cobra.Command, opts deployOptions, obj *preparedInstance
 	}
 
 	return nil
+}
+
+func (opts deployOptions) setupKind(ctx context.Context, nameSet bool) error {
+	contextName := kubectl.GetContext()
+	clusterName, create, err := resolveKindSetup(ctx, contextName, opts.clusterName, nameSet)
+	if err != nil {
+		return err
+	}
+	if !create {
+		fmt.Printf("Reusing Kind cluster %q via context %q.\n", clusterName, contextName)
+		return nil
+	}
+	fmt.Printf("Setting up cluster (%d workers)...", opts.workers)
+	start := time.Now()
+
+	// When the user supplied --mirror-registry --insecure-registry on the
+	// combined --setup-k8s-cluster path, treat that host as insecure for
+	// the new Kind node's containerd too — otherwise kubelet would default
+	// to HTTPS and ImagePullBackOff on every chart pod.
+	insecureRegistryHost := ""
+	if mirror := opts.chart.Mirror; mirror != nil && mirror.Insecure {
+		insecureRegistryHost = mirror.Host
+	}
+	if err := kind.CreateCluster(ctx, clusterName, opts.workers, 8080, 8443, opts.kindNodeImage, insecureRegistryHost); err != nil {
+		return err
+	}
+
+	// Kind has now written the context. Verify it before the first Kubernetes write.
+	cfg, err := kubectl.LoadKubeconfig()
+	if err != nil {
+		return err
+	}
+	address, err := kubeContextAddress(cfg, contextName)
+	if err != nil {
+		return err
+	}
+	if err := verifyKindAddress(contextName, address, clusterName); err != nil {
+		return err
+	}
+	kubectl.ResetClients()
+	if err := initializeKindCluster(ctx, clusterName); err != nil {
+		return err
+	}
+	fmt.Printf(" ✓ (%s)\n", time.Since(start).Round(time.Second))
+	return nil
+}
+
+// resolveKindSetup checks the selected cluster before setup can change it.
+func resolveKindSetup(ctx context.Context, contextName, clusterName string, nameSet bool) (string, bool, error) {
+	cfg, err := kubectl.LoadKubeconfig()
+	if err != nil {
+		return "", false, err
+	}
+	contextCluster, kindContext := strings.CutPrefix(contextName, "kind-")
+	kindContext = kindContext && contextCluster != ""
+	if nameSet && clusterName == "" {
+		return "", false, errors.New("--cluster-name must not be empty")
+	}
+	selected := cfg.Contexts[contextName]
+	if selected == nil {
+		if !kindContext || (nameSet && clusterName != contextCluster) {
+			return "", false, fmt.Errorf("cannot create Kind context %q; use --context kind-<name> with a matching --cluster-name", contextName)
+		}
+		clusterName = contextCluster
+	}
+
+	clusters, err := kind.ListClusters()
+	if err != nil {
+		return "", false, err
+	}
+	if selected == nil {
+		if slices.Contains(clusters, clusterName) {
+			return "", false, fmt.Errorf("context %q is missing for existing Kind cluster %q; run kind export kubeconfig --name %s", contextName, clusterName, clusterName)
+		}
+		return clusterName, true, nil
+	}
+
+	address, err := kubeContextAddress(cfg, contextName)
+	if err != nil {
+		return "", false, err
+	}
+	if !nameSet {
+		// An existing context selects a Kind cluster by address, even if it uses an alias.
+		var lookupErrors []error
+		for _, name := range clusters {
+			kindAddress, err := kind.APIServerAddress(name)
+			if err != nil {
+				lookupErrors = append(lookupErrors, err)
+				continue
+			}
+			if address == kindAddress {
+				return name, false, nil
+			}
+		}
+		if len(lookupErrors) > 0 {
+			return "", false, fmt.Errorf("could not verify Kind cluster for context %q at %s: %w", contextName, address, errors.Join(lookupErrors...))
+		}
+		if !kindContext || slices.Contains(clusters, contextCluster) {
+			return "", false, fmt.Errorf("context %q at %s does not point to a local Kind cluster", contextName, address)
+		}
+		clusterName = contextCluster
+	}
+
+	if slices.Contains(clusters, clusterName) {
+		return clusterName, false, verifyKindAddress(contextName, address, clusterName)
+	}
+	// Kind can replace its own stale context for a deleted cluster. A live
+	// address or an entry that Kind would not have generated must be left alone.
+	if kindContext && clusterName == contextCluster && selected.Cluster == contextName &&
+		selected.AuthInfo == contextName && staleKindAddress(ctx, address) {
+		fmt.Printf("Recreating Kind cluster %q for stale context %q.\n", clusterName, contextName)
+		return clusterName, true, nil
+	}
+	return "", false, fmt.Errorf("context %q points to %s but Kind cluster %q does not exist; refusing to replace the context", contextName, address, clusterName)
+}
+
+func kubeContextAddress(cfg *clientcmdapi.Config, contextName string) (string, error) {
+	if cfg.Contexts[contextName] == nil {
+		return "", fmt.Errorf("context %q was not found in kubeconfig", contextName)
+	}
+	clientConfig := clientcmd.NewNonInteractiveClientConfig(*cfg, contextName, &clientcmd.ConfigOverrides{}, nil)
+	config, err := clientConfig.ClientConfig()
+	if err != nil {
+		return "", fmt.Errorf("read context %q: %w", contextName, err)
+	}
+	address, err := url.Parse(config.Host)
+	if err != nil || address.Hostname() == "" || (address.Scheme != "http" && address.Scheme != "https") ||
+		address.User != nil || address.RawQuery != "" || address.Fragment != "" {
+		return "", fmt.Errorf("context %q has an invalid Kubernetes API address", contextName)
+	}
+	return strings.TrimRight(address.String(), "/"), nil
+}
+
+func verifyKindAddress(contextName, address, clusterName string) error {
+	kindAddress, err := kind.APIServerAddress(clusterName)
+	if err != nil {
+		return err
+	}
+	if address != kindAddress {
+		return fmt.Errorf("context %q points to %s, but Kind cluster %q uses %s; select a context for that cluster", contextName, address, clusterName, kindAddress)
+	}
+	return nil
+}
+
+func staleKindAddress(ctx context.Context, address string) bool {
+	server, err := url.Parse(address)
+	if err != nil || server.Scheme != "https" || server.Port() == "" || server.Path != "" || !net.ParseIP(server.Hostname()).IsLoopback() {
+		return false
+	}
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", server.Host)
+	if err == nil {
+		_ = conn.Close()
+		return false
+	}
+	return errors.Is(err, syscall.ECONNREFUSED)
+}
+
+func (opts deployOptions) ensureNginxGateway(ctx context.Context, kindPorts bool) (operator.NginxGatewayResult, error) {
+	start := time.Now()
+
+	nginxGateway, err := operator.InstallNginxGatewayWithKindPorts(ctx, opts.installNginxGatewayMode == nginxGatewayInstallModeAuto, opts.chart.Mirror, opts.gatewayCRDURL, opts.skipGatewayCRDs, kindPorts)
+	if err != nil {
+		fmt.Println(" ✗")
+		return nginxGateway, err
+	}
+
+	if err := operator.WaitForNginxGateway(ctx, 5*time.Minute); err != nil {
+		fmt.Println(" ✗")
+		return nginxGateway, err
+	}
+
+	fmt.Printf(" ✓ (%s)\n", time.Since(start).Round(time.Second))
+	if nginxGateway.Reused && nginxGateway.Outdated {
+		if nginxGateway.WsmOwned {
+			fmt.Printf("  ! Reused existing nginx-gateway-fabric %s; wsm pins %s. Rerun with --install-nginx-gateway true to upgrade it.\n", nginxGateway.Version, operator.NginxGatewayVersion)
+		} else {
+			fmt.Printf("  ! Reused nginx-gateway-fabric %s, which wsm did not install; wsm pins %s. Upgrade it through the tool that installed it: see docs/operations/managing.md#upgrade-nginx-gateway-fabric\n", nginxGateway.Version, operator.NginxGatewayVersion)
+		}
+	}
+	return nginxGateway, nil
+}
+
+func (opts deployOptions) ensureCertManager(ctx context.Context) error {
+	start := time.Now()
+
+	switch opts.installCertManagerMode {
+	case certManagerInstallModeAuto:
+		if err := operator.InstallCertManager(ctx, opts.enableGatewayAPI, true, opts.chart.Mirror); err != nil {
+			fmt.Println(" ✗")
+			return err
+		}
+	case certManagerInstallModeTrue:
+		if err := operator.InstallCertManager(ctx, opts.enableGatewayAPI, false, opts.chart.Mirror); err != nil {
+			fmt.Println(" ✗")
+			return err
+		}
+	case certManagerInstallModeFalse:
+		// Skip installation and only verify cert-manager readiness below.
+	default:
+		fmt.Println(" ✗")
+		return fmt.Errorf("invalid --install-cert-manager value %q (expected: auto, true, false)", opts.installCertManagerMode)
+	}
+
+	if err := operator.WaitForCertManager(ctx, 5*time.Minute); err != nil {
+		fmt.Println(" ✗")
+		return err
+	}
+
+	fmt.Printf(" ✓ (%s)\n", time.Since(start).Round(time.Second))
+	return nil
+}
+
+func (opts deployOptions) ensureKubeStateMetrics(ctx context.Context, install bool) (bool, error) {
+	// ksmOwned is seeded from the marker so a prior install's ownership survives re-runs;
+	// a customer's own KSM is never marked, so never owned.
+	ksmOwned, err := kubectl.HasDeploymentMarker(ctx, opts.chart.Namespace, "kube-state-metrics")
+	if err != nil {
+		return false, err
+	}
+	if install {
+		start := time.Now()
+
+		auto := opts.installKubeStateMetricsMode == operator.KubeStateMetricsInstallModeAuto
+		installed, err := operator.InstallKubeStateMetrics(ctx, auto, opts.chart.Mirror, opts.chart.OpenShift)
+		if err != nil {
+			fmt.Println(" ✗")
+			return false, err
+		}
+		if installed {
+			if err := operator.WaitForKubeStateMetrics(ctx, 5*time.Minute); err != nil {
+				fmt.Println(" ✗")
+				return false, err
+			}
+			ksmOwned = true
+		}
+
+		fmt.Printf(" ✓ (%s)\n", time.Since(start).Round(time.Second))
+	} else if opts.installKubeStateMetricsMode != operator.KubeStateMetricsInstallModeFalse && ksmOwned {
+		// Downgraded from full: uninstall the KSM wsm installed so no orphan remains.
+		// Gated on ownership, so a customer's own KSM is never touched.
+		fmt.Print("→ Removing kube-state-metrics (observability-mode no longer full)...")
+		if _, err := operator.DeleteKubeStateMetrics(ctx); err != nil {
+			fmt.Println(" ✗")
+			return false, err
+		}
+		// Release ownership right away so a later step failing can't leave the marker
+		// claiming a KSM we already uninstalled.
+		if err := kubectl.DeleteDeploymentMarker(ctx, opts.chart.Namespace, "kube-state-metrics"); err != nil {
+			fmt.Println(" ✗")
+			return false, err
+		}
+		ksmOwned = false
+		fmt.Println(" ✓")
+	} else if opts.chart.Telemetry.Mode == telemetry.ModeFull && !opts.chart.Telemetry.ScrapeKubeStateMetrics {
+		// full telemetry but KSM disabled: warn that kube_* metrics won't be collected.
+		fmt.Println("→ Skipping kube-state-metrics (--install-kube-state-metrics=false); kube_* metrics won't be collected")
+	}
+	return ksmOwned, nil
 }
 
 func destroyWandbCR(ctx context.Context, name string, namespace string) error {
@@ -1015,7 +1205,7 @@ func destroyWandbCR(ctx context.Context, name string, namespace string) error {
 	return nil
 }
 
-func configureKindListener(ctx context.Context, obj *unstructured.Unstructured) error {
+func configureKindListener(ctx context.Context, obj *unstructured.Unstructured, kindPorts bool) error {
 	var cr v2.WeightsAndBiases
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &cr); err != nil {
 		return err
@@ -1034,7 +1224,7 @@ func configureKindListener(ctx context.Context, obj *unstructured.Unstructured) 
 		}
 		return nil
 	}
-	if !strings.HasPrefix(kubectl.GetContext(), "kind-") || g.GatewayClassName == nil || *g.GatewayClassName != "nginx" {
+	if !kindPorts || g.GatewayClassName == nil || *g.GatewayClassName != "nginx" {
 		return implicit()
 	}
 	if len(g.Listeners) > 0 {
@@ -1133,21 +1323,27 @@ func performCreateCluster(ctx context.Context, clusterName string, workers int, 
 		}
 
 		kind.SetKubectlContext(ctx, clusterName)
+		kubectl.ResetClients()
 
-		if err := kind.InstallMetricsServer(ctx); err != nil {
-			fmt.Println(" ✗")
-			return err
-		}
+		return initializeKindCluster(ctx, clusterName)
+	}
+	return nil
+}
 
-		if err := kubectl.CreateDeploymentMarker(ctx, clusterName, "default", "kind-cluster"); err != nil {
-			fmt.Println(" ✗")
-			return err
-		}
+func initializeKindCluster(ctx context.Context, clusterName string) error {
+	if err := kind.InstallMetricsServer(ctx); err != nil {
+		fmt.Println(" ✗")
+		return err
+	}
 
-		if err := waitForAllClusterPodsReady(ctx, 5*time.Minute); err != nil {
-			fmt.Println(" ✗")
-			return err
-		}
+	if err := kubectl.CreateDeploymentMarker(ctx, clusterName, "default", "kind-cluster"); err != nil {
+		fmt.Println(" ✗")
+		return err
+	}
+
+	if err := waitForAllClusterPodsReady(ctx, 5*time.Minute); err != nil {
+		fmt.Println(" ✗")
+		return err
 	}
 	return nil
 }
@@ -1500,21 +1696,40 @@ func wandbCRFlagsFrom(cmd *cobra.Command) wandbCRFlags {
 	}
 }
 
-// telemetryConfigFrom reads the operator-chart telemetry flags into a telemetry.Config.
-// These flags live on `deploy-v2 operator` only (see operatorDeployCmd).
-func telemetryConfigFrom(cmd *cobra.Command) telemetry.Config {
-	str := func(name string) string { v, _ := cmd.Flags().GetString(name); return v }
-	headers, _ := cmd.Flags().GetStringToString("observability-forward-headers")
-	return telemetry.Config{
-		Mode:              str("observability-mode"),
-		ForwardEndpoint:   str("observability-forward-endpoint"),
-		OtelSecretName:    str("observability-otel-secret"),
-		OtelProtocol:      str("observability-otel-protocol"),
-		OtelServiceName:   str("observability-otel-service-name"),
-		OtelResourceAttrs: str("observability-otel-resource-attributes"),
-		ForwardProtocol:   str("observability-forward-protocol"),
-		ForwardHeaders:    headers,
+// Omitted flags keep the installed value. An explicit empty string clears it.
+func telemetryConfigFrom(cmd *cobra.Command, installed telemetry.Config) (telemetry.Config, error) {
+	flags := cmd.Flags()
+	str := func(name, current string) string {
+		if !flags.Changed(name) {
+			return current
+		}
+		value, _ := flags.GetString(name)
+		return value
 	}
+
+	cfg := installed
+	cfg.Mode = str("observability-mode", installed.Mode)
+	cfg.OtelSecretName = str("observability-otel-secret", installed.OtelSecretName)
+	cfg.OtelProtocol = str("observability-otel-protocol", installed.OtelProtocol)
+	cfg.OtelServiceName = str("observability-otel-service-name", installed.OtelServiceName)
+	cfg.OtelResourceAttrs = str("observability-otel-resource-attributes", installed.OtelResourceAttrs)
+	cfg.ForwardEndpoint = str("observability-forward-endpoint", installed.ForwardEndpoint)
+	cfg.ForwardProtocol = str("observability-forward-protocol", installed.ForwardProtocol)
+	if flags.Changed("observability-forward-headers") {
+		cfg.ForwardHeaders, _ = flags.GetStringToString("observability-forward-headers")
+	} else if cfg.Mode == telemetry.ModeForward && cfg.ForwardEndpoint != installed.ForwardEndpoint && len(installed.ForwardHeaders) > 0 {
+		return telemetry.Config{}, errors.New("changing the forwarding endpoint requires explicit --observability-forward-headers to avoid sending existing headers to a new destination")
+	}
+	if !telemetry.ValidMode(cfg.Mode) {
+		return telemetry.Config{}, fmt.Errorf("unsupported installed observability mode %q", cfg.Mode)
+	}
+	if cfg.Mode == telemetry.ModeForward && cfg.ForwardEndpoint == "" {
+		return telemetry.Config{}, errors.New("--observability-mode=forward requires --observability-forward-endpoint")
+	}
+	if cfg.Mode != telemetry.ModeFull {
+		cfg.ScrapeKubeStateMetrics = false
+	}
+	return cfg, nil
 }
 
 // validateWandbVersion rejects a W&B server version below minWandbVersion.

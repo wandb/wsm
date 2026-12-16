@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
 	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/client-go/util/homedir"
 )
 
@@ -108,13 +109,7 @@ func initMapperLocked() {
 	}
 }
 
-// initConfigLocked builds the clients once per generation. Callers must hold
-// lifecycleMu.
-func initConfigLocked() {
-	if configInit {
-		return
-	}
-	configInit = true
+func kubeconfigLoadingRules() *clientcmd.ClientConfigLoadingRules {
 	kubeconfig := os.Getenv("KUBECONFIG")
 	if kubeconfig == "" {
 		home := homedir.HomeDir()
@@ -125,6 +120,32 @@ func initConfigLocked() {
 
 	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
 	loadingRules.ExplicitPath = kubeconfig
+	return loadingRules
+}
+
+// LoadKubeconfig reads the same file WSM uses for deployment, without creating
+// clients or falling back to in-cluster credentials.
+func LoadKubeconfig() (*clientcmdapi.Config, error) {
+	rules := kubeconfigLoadingRules()
+	rules.MigrationRules = nil
+	cfg, err := rules.Load()
+	if os.IsNotExist(err) {
+		return clientcmdapi.NewConfig(), nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read kubeconfig: %w", err)
+	}
+	return cfg, nil
+}
+
+// initConfigLocked builds the clients once per generation. Callers must hold
+// lifecycleMu.
+func initConfigLocked() {
+	if configInit {
+		return
+	}
+	configInit = true
+	loadingRules := kubeconfigLoadingRules()
 	configOverrides := &clientcmd.ConfigOverrides{}
 	if kubeContext != "" {
 		configOverrides.CurrentContext = kubeContext

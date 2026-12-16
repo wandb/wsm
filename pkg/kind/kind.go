@@ -2,6 +2,7 @@ package kind
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,8 +15,10 @@ import (
 	"github.com/wandb/wsm/pkg/kubectl"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/clientcmd"
 	config "sigs.k8s.io/kind/pkg/apis/config/v1alpha4"
 	"sigs.k8s.io/kind/pkg/cluster"
+	kindexec "sigs.k8s.io/kind/pkg/exec"
 )
 
 // WSM publishes these fixed node ports through Kind's configurable host ports.
@@ -105,6 +108,29 @@ func ClusterExists(ctx context.Context, name string) (bool, error) {
 	}
 
 	return slices.Contains(clusters, name), nil
+}
+
+// APIServerAddress reads the host-facing Kubernetes API address from Kind.
+func APIServerAddress(name string) (string, error) {
+	config, err := cluster.NewProvider().KubeConfig(name, false)
+	if err != nil {
+		var runErr *kindexec.RunError
+		if errors.As(err, &runErr) && strings.Contains(strings.ToLower(string(runErr.Output)), "is not running") {
+			return "", fmt.Errorf("the control plane for Kind cluster %q appears to be stopped; start it and retry", name)
+		}
+		return "", fmt.Errorf("read Kind cluster %q: %w", name, err)
+	}
+	cfg, err := clientcmd.Load([]byte(config))
+	if err != nil {
+		return "", fmt.Errorf("parse kubeconfig from Kind cluster %q: %w", name, err)
+	}
+	selected := cfg.Contexts[cfg.CurrentContext]
+	if selected != nil {
+		if cluster := cfg.Clusters[selected.Cluster]; cluster != nil && cluster.Server != "" {
+			return strings.TrimRight(cluster.Server, "/"), nil
+		}
+	}
+	return "", fmt.Errorf("no Kubernetes API address for Kind cluster %q", name)
 }
 
 // InstallMetricsServer installs and patches the Kubernetes metrics-server for Kind

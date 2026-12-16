@@ -358,6 +358,12 @@ type NginxGatewayResult struct {
 // InstallNginxGateway installs or upgrades nginx-gateway-fabric. With skipIfPresent
 // it reuses any existing install. It never touches a release wsm didn't create.
 func InstallNginxGateway(ctx context.Context, skipIfPresent bool, mirror *MirrorConfig, gatewayCRDURL string, skipGatewayCRDs bool) (NginxGatewayResult, error) {
+	return InstallNginxGatewayWithKindPorts(ctx, skipIfPresent, mirror, gatewayCRDURL, skipGatewayCRDs, strings.HasPrefix(kubectl.GetContext(), "kind-"))
+}
+
+// InstallNginxGatewayWithKindPorts uses the caller's port decision while retaining
+// the selected kubeconfig context for Helm and Kubernetes requests.
+func InstallNginxGatewayWithKindPorts(ctx context.Context, skipIfPresent bool, mirror *MirrorConfig, gatewayCRDURL string, skipGatewayCRDs bool, kindPorts bool) (NginxGatewayResult, error) {
 	existing, err := findNginxGateway(ctx)
 	if err != nil {
 		return NginxGatewayResult{}, err
@@ -372,10 +378,10 @@ func InstallNginxGateway(ctx context.Context, skipIfPresent bool, mirror *Mirror
 				version, existing.Labels[instanceLabel], existing.Namespace)
 		}
 	}
-	return NginxGatewayResult{WsmOwned: true}, installOrUpgradeNginxGateway(ctx, mirror, gatewayCRDURL, skipGatewayCRDs)
+	return NginxGatewayResult{WsmOwned: true}, installOrUpgradeNginxGateway(ctx, mirror, gatewayCRDURL, skipGatewayCRDs, kindPorts)
 }
 
-func installOrUpgradeNginxGateway(ctx context.Context, mirror *MirrorConfig, gatewayCRDURL string, skipGatewayCRDs bool) error {
+func installOrUpgradeNginxGateway(ctx context.Context, mirror *MirrorConfig, gatewayCRDURL string, skipGatewayCRDs, kindPorts bool) error {
 	if err := checkNginxGatewayKubeVersion(); err != nil {
 		return err
 	}
@@ -420,7 +426,7 @@ func installOrUpgradeNginxGateway(ctx context.Context, mirror *MirrorConfig, gat
 
 	releaseValues := map[string]any{}
 
-	if strings.HasPrefix(kubectl.GetContext(), "kind-") {
+	if kindPorts {
 		releaseValues["nginx"] = map[string]any{
 			"service": map[string]any{
 				"type": "NodePort",
@@ -1107,7 +1113,6 @@ func nestedValue(values map[string]interface{}, keys ...string) (interface{}, bo
 	return cur, true
 }
 
-// DeployOperator deploys the W&B operator chart version specified.  The chart is called operator and is available in oci://us-docker.pkg.dev/wandb-production/public/wandb/charts
 // NormalizeVersion strips a leading "v" (e.g. v2.0.0-beta.4 -> 2.0.0-beta.4) so
 // a semver-tagged input matches the unprefixed OCI chart and server-manifest tags.
 func NormalizeVersion(version string) string {
@@ -1117,6 +1122,99 @@ func NormalizeVersion(version string) string {
 	return version
 }
 
+// Keep user overrides, but never copy the previous controller version or
+// generated telemetry dependency toggles onto a new chart.
+func preserveOperatorValues(values, previous map[string]any, changed func(string) bool) {
+	if previous == nil {
+		return
+	}
+	keep := func(path ...string) {
+		if old, ok := nestedValue(previous, path...); ok {
+			setNested(values, old, path...)
+		}
+	}
+	if !changed("operator-image-pull-policy") {
+		keep("wandb-operator", "image", "pullPolicy")
+	}
+	if !changed("image-pull-secret") {
+		keep("global", "imagePullSecrets")
+		keep("grafana-operator", "imagePullSecrets")
+		keep("wandb-operator", "imagePullSecrets")
+	}
+	if !changed("registry-ca-file") {
+		keep("wandb-operator", "caCerts")
+	}
+	if !changed("mirror-registry") {
+		keep("wandb-operator", "image", "repository")
+		keep("global", "image", "registry")
+		keep("grafana-operator", "global", "imageRegistry")
+		keep("moco", "image", "repository")
+		keep("moco", "agent", "image", "repository")
+		keep("moco", "fluentbit", "image", "repository")
+		keep("moco", "mysqldExporter", "image", "repository")
+		keep("redis-operator", "redisOperator", "imageName")
+		keep("seaweedfs-operator", "image", "registry")
+		keep("seaweedfs-operator", "image", "repository")
+		keep("altinity-clickhouse-operator", "operator", "image", "registry")
+		keep("altinity-clickhouse-operator", "metrics", "image", "registry")
+		keep("altinity-clickhouse-operator", "crdHook", "image", "repository")
+		keep("victoria-metrics-operator", "crds", "upgrade", "kubectl", "image", "registry")
+		keep("victoria-metrics-operator", "crds", "upgrade", "kubectl", "image", "repository")
+	}
+	oldEnv, _ := nestedValue(previous, "wandb-operator", "containers", "operator", "env")
+	env, _ := oldEnv.(map[string]any)
+	for name, v := range env {
+		switch name {
+		case "OPERATOR_IMAGE":
+			continue
+		case "OPENSHIFT":
+			if changed("openshift") {
+				continue
+			}
+		case "WATCHTOWER_ENABLE_SECRET_WRITES":
+			if changed("watchtower-enable-secret-writes") {
+				continue
+			}
+		case "WATCHTOWER_ENABLE_DB_ADMIN":
+			if changed("watchtower-enable-db-admin") {
+				continue
+			}
+		}
+		setNested(values, v, "wandb-operator", "containers", "operator", "env", name)
+	}
+	old, _ := previous["telemetry"].(map[string]any)
+	t, ok := values["telemetry"].(map[string]any)
+	if !ok || old == nil {
+		return
+	}
+	for _, field := range []string{"retentionPeriod", "otlpGateway", "alerting"} {
+		if v, set := old[field]; set {
+			t[field] = v
+		}
+	}
+	scrape, _ := old["scrape"].(map[string]any)
+	for key, v := range scrape {
+		if key != "kubeStateMetrics" {
+			setNested(t, v, "scrape", key)
+		}
+	}
+	if t["mode"] == telemetry.ModeForward && telemetry.ParseValues(old).ForwardEndpoint == telemetry.ParseValues(t).ForwardEndpoint {
+		if tls, ok := nestedValue(old, "forwarding", "otlp", "tls"); ok {
+			setNested(t, tls, "forwarding", "otlp", "tls")
+		}
+	}
+	logAgent, _ := old["logAgent"].(map[string]any)
+	for key, v := range logAgent {
+		if key == "enabled" && (old["mode"] == telemetry.ModeOff || changed("openshift") || t["mode"] == telemetry.ModeOff) {
+			continue
+		}
+		if _, set := nestedValue(t, "logAgent", key); !set {
+			setNested(t, v, "logAgent", key)
+		}
+	}
+}
+
+// DeployOperator installs a fully specified configuration.
 func DeployOperator(
 	ctx context.Context,
 	namespace string,
@@ -1131,6 +1229,10 @@ func DeployOperator(
 	imagePullPolicy corev1.PullPolicy,
 	imagePullSecrets []string,
 ) error {
+	previous, err := InstalledOperatorValues(namespace)
+	if err != nil {
+		return err
+	}
 	options := OperatorOptions{
 		Namespace:                    namespace,
 		ChartVersion:                 chartVersion,
@@ -1144,7 +1246,11 @@ func DeployOperator(
 		ImagePullPolicy:              imagePullPolicy,
 		ImagePullSecrets:             imagePullSecrets,
 	}
-	return options.Deploy(ctx)
+	run, err := PrepareOperator(ctx, options, previous, func(string) bool { return true })
+	if err != nil {
+		return err
+	}
+	return run()
 }
 
 // OperatorOptions contains the chart settings for a single deployment.
@@ -1162,7 +1268,7 @@ type OperatorOptions struct {
 	ImagePullSecrets             []string
 }
 
-func (opts OperatorOptions) chartValues() map[string]any {
+func (opts OperatorOptions) chartValues(previous map[string]any, changed func(string) bool) map[string]any {
 	mirror := opts.Mirror
 	operatorImage := map[string]interface{}{}
 	// IfNotPresent is the chart default; leave it out of the release values.
@@ -1243,9 +1349,9 @@ func (opts OperatorOptions) chartValues() map[string]any {
 	case telemetry.ModeForward:
 		releaseValues["victoria-metrics-operator"] = map[string]interface{}{"enabled": true}
 	}
-	if telemetryOn {
+	if telemetryOn || len(opts.ImagePullSecrets) > 0 {
 		registry := ""
-		if mirror != nil {
+		if telemetryOn && mirror != nil {
 			registry = mirror.Host
 		}
 		mergeDeep(releaseValues, telemetry.ImageValues(opts.Telemetry.Mode, registry, renderKubeVersion, opts.ImagePullSecrets))
@@ -1263,10 +1369,12 @@ func (opts OperatorOptions) chartValues() map[string]any {
 	if opts.WatchtowerEnableDBAdmin {
 		setNested(releaseValues, map[string]any{"value": "true"}, "wandb-operator", "containers", "operator", "env", "WATCHTOWER_ENABLE_DB_ADMIN")
 	}
+	preserveOperatorValues(releaseValues, previous, changed)
 	return releaseValues
 }
 
-func (opts OperatorOptions) Deploy(ctx context.Context) error {
+// PrepareOperator resolves the settings for an operator install or upgrade.
+func PrepareOperator(ctx context.Context, opts OperatorOptions, previous map[string]any, changed func(string) bool) (func() error, error) {
 	const chartName = "operator"
 	const releaseName = "wandb-operator"
 
@@ -1277,6 +1385,13 @@ func (opts OperatorOptions) Deploy(ctx context.Context) error {
 		repositoryURL = "oci://" + opts.Mirror.Host + "/wandb/charts"
 	}
 	chartRef := repositoryURL + "/" + chartName
+	if !changed("mirror-registry") && opts.Mirror == nil {
+		host, _ := nestedValue(previous, "seaweedfs-operator", "image", "registry")
+		repo, _ := nestedValue(previous, "wandb-operator", "image", "repository")
+		if registry, ok := host.(string); ok && registry != "" && repo == registry+"/wandb/operator" {
+			return nil, fmt.Errorf("repeat --mirror-registry for this mirrored installation before upgrading")
+		}
+	}
 
 	// Initialize Helm settings
 	settings := cli.New()
@@ -1286,7 +1401,7 @@ func (opts OperatorOptions) Deploy(ctx context.Context) error {
 	// Initialize action configuration
 	actionConfig, err := initActionConfig(settings)
 	if err != nil {
-		return fmt.Errorf("failed to initialize action config: %w", err)
+		return nil, fmt.Errorf("failed to initialize action config: %w", err)
 	}
 
 	// Create registry client. Plain-HTTP / TLS-skip needed for self-hosted
@@ -1294,39 +1409,15 @@ func (opts OperatorOptions) Deploy(ctx context.Context) error {
 	plainHTTP := opts.Mirror != nil && opts.Mirror.Insecure
 	registryClient, err := newRegistryClient(settings, "", "", mirrorCAFile(opts.Mirror), plainHTTP, plainHTTP)
 	if err != nil {
-		return fmt.Errorf("failed to create registry client: %w", err)
+		return nil, fmt.Errorf("failed to create registry client: %w", err)
 	}
 	actionConfig.RegistryClient = registryClient
 
-	// Check if release already exists
-	releaseExists, err := checkReleaseExists(actionConfig, releaseName)
-	if err != nil {
-		return fmt.Errorf("failed to check if release exists: %w", err)
-	}
-	existingTelemetryMode := telemetry.ModeOff
-	existingTelemetryNamespace := opts.TelemetryNamespace
-	if releaseExists {
-		rel, err := action.NewGet(actionConfig).Run(releaseName)
-		if err != nil {
-			return fmt.Errorf("failed to read operator release %q: %w", releaseName, err)
-		}
-		release, ok := rel.(*v1.Release)
-		if !ok {
-			return fmt.Errorf("unexpected release type for %q", releaseName)
-		}
-		values, _ := release.Config["telemetry"].(map[string]interface{})
-		existingTelemetryMode = telemetry.ParseValues(values).Mode
-		if installedNamespace, _ := values["namespace"].(string); installedNamespace != "" {
-			existingTelemetryNamespace = installedNamespace
-		}
-	}
-
-	if opts.Telemetry.Mode == telemetry.ModeFull || opts.Telemetry.Mode == telemetry.ModeForward {
-		if err := CreateNamespace(ctx, opts.TelemetryNamespace); err != nil {
-			return fmt.Errorf("failed to ensure telemetry namespace %q: %w", opts.TelemetryNamespace, err)
-		}
-	}
-	releaseValues := opts.chartValues()
+	releaseExists := previous != nil
+	installed, _ := previous["telemetry"].(map[string]any)
+	existingTelemetryMode := telemetry.ParseValues(installed).Mode
+	telemetryOn := opts.Telemetry.Mode == telemetry.ModeFull || opts.Telemetry.Mode == telemetry.ModeForward
+	releaseValues := opts.chartValues(previous, changed)
 	runUpgrade := func(values map[string]interface{}) error {
 		upgradeClient := action.NewUpgrade(actionConfig)
 		upgradeClient.Namespace = opts.Namespace
@@ -1349,7 +1440,6 @@ func (opts OperatorOptions) Deploy(ctx context.Context) error {
 		}
 		return nil
 	}
-	telemetryOn := opts.Telemetry.Mode == telemetry.ModeFull || opts.Telemetry.Mode == telemetry.ModeForward
 	enableTelemetryWithRetry := func() error {
 		controllersReady := true
 		if telemetryOn {
@@ -1389,104 +1479,110 @@ func (opts OperatorOptions) Deploy(ctx context.Context) error {
 		}
 		return nil
 	}
-	if releaseExists {
-
-		if telemetry.CleanupRequired(existingTelemetryMode, opts.Telemetry.Mode) {
-			fmt.Printf("\n  → Removing observability resources for mode change %q → %q...", existingTelemetryMode, opts.Telemetry.Mode)
-			if err := telemetry.CleanupResources(ctx, existingTelemetryNamespace, existingTelemetryMode, opts.Telemetry.Mode, 5*time.Minute); err != nil {
-				fmt.Println(" ✗")
-				return err
+	return func() error {
+		if telemetryOn {
+			if err := CreateNamespace(ctx, opts.TelemetryNamespace); err != nil {
+				return fmt.Errorf("ensure telemetry namespace: %w", err)
 			}
-			fmt.Println(" ✓")
 		}
-
-		// Enabling telemetry on an existing release needs its CRDs installed and
-		// Established first, or the operators race missing CRDs. Skip once present.
-		if opts.Telemetry.Mode == telemetry.ModeFull || opts.Telemetry.Mode == telemetry.ModeForward {
-			established, err := telemetry.CRDsEstablished(ctx, opts.Telemetry.Mode)
-			if err != nil {
-				return err
-			}
-			if !established {
-				fmt.Print("\n  → Installing telemetry CRDs...")
-				if err := runUpgrade(telemetry.PrepValues(releaseValues, opts.Telemetry.Mode)); err != nil {
+		if releaseExists {
+			if telemetry.CleanupRequired(existingTelemetryMode, opts.Telemetry.Mode) {
+				fmt.Printf("\n  → Removing observability resources for mode change %q → %q...", existingTelemetryMode, opts.Telemetry.Mode)
+				if err := telemetry.CleanupResources(ctx, opts.TelemetryNamespace, existingTelemetryMode, opts.Telemetry.Mode, 5*time.Minute); err != nil {
 					fmt.Println(" ✗")
-					return fmt.Errorf("telemetry CRD preparation: %w", err)
+					return err
 				}
 				fmt.Println(" ✓")
+			}
 
+			// Enabling telemetry on an existing release needs its CRDs installed and
+			// Established first, or the operators race missing CRDs. Skip once present.
+			if opts.Telemetry.Mode == telemetry.ModeFull || opts.Telemetry.Mode == telemetry.ModeForward {
+				established, err := telemetry.CRDsEstablished(ctx, opts.Telemetry.Mode)
+				if err != nil {
+					return err
+				}
+				if !established {
+					fmt.Print("\n  → Installing telemetry CRDs...")
+					if err := runUpgrade(telemetry.PrepValues(releaseValues, opts.Telemetry.Mode)); err != nil {
+						fmt.Println(" ✗")
+						return fmt.Errorf("telemetry CRD preparation: %w", err)
+					}
+					fmt.Println(" ✓")
+
+					fmt.Print("  → Waiting for all telemetry CRDs to become Established...")
+					if err := telemetry.WaitForCRDs(ctx, opts.Telemetry.Mode, 5*time.Minute); err != nil {
+						fmt.Println(" ✗")
+						return err
+					}
+					fmt.Println(" ✓")
+				} else {
+					fmt.Println("\n  ✓ All required telemetry CRDs are already Established")
+				}
+
+				fmt.Printf("  → Enabling telemetry mode %q...", opts.Telemetry.Mode)
+			} else {
+				fmt.Print("\n  → Turning off telemetry...")
+			}
+			return enableTelemetryWithRetry()
+		} else {
+			// Create install action
+			installClient := action.NewInstall(actionConfig)
+			installClient.Namespace = opts.Namespace
+			installClient.ReleaseName = releaseName
+			installClient.Version = opts.ChartVersion
+			installClient.WaitStrategy = "hookOnly"
+			if opts.InstallTimeout > 0 {
+				installClient.Timeout = opts.InstallTimeout
+			}
+
+			// Get the chart
+			cp, err := installClient.LocateChart(chartRef, settings)
+			if err != nil {
+				return fmt.Errorf("failed to locate chart: %w", err)
+			}
+
+			// Load the chart
+			chartRequested, err := loader.Load(cp)
+			if err != nil {
+				return fmt.Errorf("failed to load chart: %w", err)
+			}
+
+			// With telemetry on, a single install races the VictoriaMetrics webhook
+			// (CRs are created before its pod has endpoints). Install with only the
+			// telemetry CRDs first, then enable the stack via the same wait+retry
+			// upgrade used for existing releases.
+			installValues := releaseValues
+			if telemetryOn {
+				installValues = telemetry.PrepValues(releaseValues, opts.Telemetry.Mode)
+				fmt.Print("\n  → Installing operator with telemetry CRDs...")
+			} else {
+				fmt.Print("\n  → Installing operator with telemetry off...")
+			}
+
+			if _, err := installClient.RunWithContext(ctx, chartRequested, installValues); err != nil {
+				fmt.Println(" ✗")
+				return fmt.Errorf("failed to install operator chart: %w", err)
+			}
+			fmt.Println(" ✓")
+
+			if telemetryOn {
 				fmt.Print("  → Waiting for all telemetry CRDs to become Established...")
 				if err := telemetry.WaitForCRDs(ctx, opts.Telemetry.Mode, 5*time.Minute); err != nil {
 					fmt.Println(" ✗")
 					return err
 				}
 				fmt.Println(" ✓")
-			} else {
-				fmt.Println("\n  ✓ All required telemetry CRDs are already Established")
-			}
 
-			fmt.Printf("  → Enabling telemetry mode %q...", opts.Telemetry.Mode)
-		} else {
-			fmt.Print("\n  → Turning off telemetry...")
-		}
-		return enableTelemetryWithRetry()
-	} else {
-		// Create install action
-		installClient := action.NewInstall(actionConfig)
-		installClient.Namespace = opts.Namespace
-		installClient.ReleaseName = releaseName
-		installClient.Version = opts.ChartVersion
-		installClient.WaitStrategy = "hookOnly"
-		if opts.InstallTimeout > 0 {
-			installClient.Timeout = opts.InstallTimeout
-		}
-
-		// Get the chart
-		cp, err := installClient.LocateChart(chartRef, settings)
-		if err != nil {
-			return fmt.Errorf("failed to locate chart: %w", err)
-		}
-
-		// Load the chart
-		chartRequested, err := loader.Load(cp)
-		if err != nil {
-			return fmt.Errorf("failed to load chart: %w", err)
-		}
-
-		// With telemetry on, a single install races the VictoriaMetrics webhook
-		// (CRs are created before its pod has endpoints). Install with only the
-		// telemetry CRDs first, then enable the stack via the same wait+retry
-		// upgrade used for existing releases.
-		installValues := releaseValues
-		if telemetryOn {
-			installValues = telemetry.PrepValues(releaseValues, opts.Telemetry.Mode)
-			fmt.Print("\n  → Installing operator with telemetry CRDs...")
-		} else {
-			fmt.Print("\n  → Installing operator with telemetry off...")
-		}
-
-		if _, err := installClient.RunWithContext(ctx, chartRequested, installValues); err != nil {
-			fmt.Println(" ✗")
-			return fmt.Errorf("failed to install operator chart: %w", err)
-		}
-		fmt.Println(" ✓")
-
-		if telemetryOn {
-			fmt.Print("  → Waiting for all telemetry CRDs to become Established...")
-			if err := telemetry.WaitForCRDs(ctx, opts.Telemetry.Mode, 5*time.Minute); err != nil {
-				fmt.Println(" ✗")
-				return err
-			}
-			fmt.Println(" ✓")
-
-			fmt.Printf("  → Enabling telemetry mode %q...", opts.Telemetry.Mode)
-			if err := enableTelemetryWithRetry(); err != nil {
-				return err
+				fmt.Printf("  → Enabling telemetry mode %q...", opts.Telemetry.Mode)
+				if err := enableTelemetryWithRetry(); err != nil {
+					return err
+				}
 			}
 		}
-	}
 
-	return nil
+		return nil
+	}, nil
 }
 
 // WaitForOperator waits for operator to be ready by checking webhook CA bundle injection and deployment

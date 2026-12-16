@@ -32,8 +32,9 @@ type CheckRun struct {
 	Result    preflight.Result
 }
 
-// ReadCR parses CR YAML and requires apps.wandb.com/v2. Callers reading from a
-// file add the path to the error.
+// ReadCR parses CR YAML and requires apps.wandb.com/v2 with a spec object.
+// Without a spec no check matches, so preflight would pass without checking
+// anything. Callers reading from a file add the path to the error.
 func ReadCR(data []byte) (*unstructured.Unstructured, error) {
 	obj := map[string]any{}
 	if err := sigsyaml.Unmarshal(data, &obj); err != nil {
@@ -42,6 +43,9 @@ func ReadCR(data []byte) (*unstructured.Unstructured, error) {
 	cr := &unstructured.Unstructured{Object: obj}
 	if cr.GetAPIVersion() != "apps.wandb.com/v2" {
 		return nil, fmt.Errorf("CR is %q, preflight only supports apps.wandb.com/v2", cr.GetAPIVersion())
+	}
+	if _, ok := obj["spec"].(map[string]any); !ok {
+		return nil, errors.New("CR has no spec; set spec to an object (spec: {} for all defaults)")
 	}
 	return cr, nil
 }

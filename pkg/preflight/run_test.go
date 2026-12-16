@@ -25,7 +25,7 @@ import (
 )
 
 func TestReadCR(t *testing.T) {
-	cr, err := ReadCR([]byte("apiVersion: apps.wandb.com/v2\nkind: WeightsAndBiases\nmetadata:\n  name: wandb\n  namespace: wandb\n"))
+	cr, err := ReadCR([]byte("apiVersion: apps.wandb.com/v2\nkind: WeightsAndBiases\nmetadata:\n  name: wandb\n  namespace: wandb\nspec: {}\n"))
 	if err != nil {
 		t.Fatalf("ReadCR: %v", err)
 	}
@@ -38,6 +38,15 @@ func TestReadCR(t *testing.T) {
 	}
 	if _, err := ReadCR([]byte("spec: [")); err == nil {
 		t.Error("ReadCR accepted invalid YAML")
+	}
+	for name, doc := range map[string]string{
+		"omitted spec": "apiVersion: apps.wandb.com/v2\nkind: WeightsAndBiases\n",
+		"null spec":    "apiVersion: apps.wandb.com/v2\nkind: WeightsAndBiases\nspec: null\n",
+		"list spec":    "apiVersion: apps.wandb.com/v2\nkind: WeightsAndBiases\nspec: []\n",
+	} {
+		if _, err := ReadCR([]byte(doc)); err == nil {
+			t.Errorf("ReadCR accepted a CR with %s", name)
+		}
 	}
 }
 

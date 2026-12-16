@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/spf13/cobra"
 	"github.com/wandb/wsm/pkg/kind"
 	"github.com/wandb/wsm/pkg/kubectl"
@@ -392,6 +393,15 @@ flags also configure the operator install itself.`,
 			default:
 				return fmt.Errorf("invalid --install-nginx-gateway %q (expected: auto, true, false)", opts.installNginxGatewayMode)
 			}
+			switch opts.installCertManagerMode {
+			case certManagerInstallModeAuto, certManagerInstallModeTrue, certManagerInstallModeFalse:
+			default:
+				return fmt.Errorf("invalid --install-cert-manager %q (expected auto, true, false)", opts.installCertManagerMode)
+			}
+			_, err := semver.StrictNewVersion(operator.NormalizeVersion(opts.chart.ChartVersion))
+			if err != nil {
+				return fmt.Errorf("--operator-chart-version requires an exact version: %w", err)
+			}
 			if opts.setupCluster && f.telemetryMode == telemetry.ModeForward {
 				endpoint, _ := cmd.Flags().GetString("observability-forward-endpoint")
 				if endpoint == "" {
@@ -454,7 +464,7 @@ flags also configure the operator install itself.`,
 
 	cmd.Flags().StringVar(&flags.chart.ChartVersion, "operator-chart-version", defaultOperatorChartVersion, "Operator Chart version, e.g. 2.0.0-beta.10 (a leading v is accepted)")
 	cmd.Flags().StringVar(&flags.chart.Namespace, "operator-namespace", "wandb-operators", "Namespace for operator")
-	cmd.Flags().DurationVar(&flags.chart.InstallTimeout, "operator-install-timeout", 0, "Helm timeout in seconds, minutes, or hours (for example 30s, 5m, or 1h; 0 uses Helm's default)")
+	cmd.Flags().DurationVar(&flags.chart.InstallTimeout, "operator-install-timeout", 0, "Helm timeout in seconds, minutes, or hours (for example 30s, 5m, or 1h; 0 uses 5m)")
 	cmd.Flags().StringVar(&operatorImagePullPolicy, "operator-image-pull-policy", string(corev1.PullIfNotPresent), "Operator image pull policy (Always, IfNotPresent, or Never; case-insensitive)")
 	cmd.Flags().StringVar(&flags.installCertManagerMode, "install-cert-manager", certManagerInstallModeAuto, "Cert-manager install mode: auto (detect and reuse existing), true (force install flow), false (skip installation)")
 	cmd.Flags().StringVar(&flags.installNginxGatewayMode, "install-nginx-gateway", nginxGatewayInstallModeAuto, "Nginx-gateway-fabric install mode: auto (detect and reuse existing), true (force install flow), false (skip installation)")
@@ -739,9 +749,16 @@ func performDeploy(cmd *cobra.Command, opts deployOptions, obj *preparedInstance
 		kindPorts = true
 	}
 
-	previous, err := operator.InstalledOperatorValues(chart.Namespace)
+	if err := checkOperatorArch(ctx, chart.ChartVersion, opts.allowUnsupportedArch); err != nil {
+		return err
+	}
+	release, err := operator.InstalledOperatorRelease(chart.Namespace)
 	if err != nil {
 		return err
+	}
+	var previous map[string]any
+	if release != nil {
+		previous = release.Config
 	}
 	changed := cmd.Flags().Changed
 	installed, _ := previous["telemetry"].(map[string]any)
@@ -755,28 +772,13 @@ func performDeploy(cmd *cobra.Command, opts deployOptions, obj *preparedInstance
 			chart.OpenShift, _ = profile["enabled"].(bool)
 		}
 	}
-	if installedConfig.Mode != telemetry.ModeOff {
-		ns, present := installed["namespace"].(string)
-		if !present {
-			ns = "wandb"
-		} else if ns == "" {
-			ns = chart.Namespace
-		}
-		if len(validation.IsDNS1123Label(ns)) != 0 {
-			return errors.New("invalid installed telemetry namespace")
-		}
-		if ns != chart.TelemetryNamespace && (obj != nil || changed("wandb-namespace")) {
-			fmt.Printf("Keeping shared telemetry in %s. Metric and log collection may not cover %s.\n", ns, chart.TelemetryNamespace)
-		}
-		chart.TelemetryNamespace = ns
-	}
 	manageKubeStateMetrics := opts.installKubeStateMetricsMode != operator.KubeStateMetricsInstallModeFalse
 	installKubeStateMetrics := manageKubeStateMetrics && telemetryConfig.Mode == telemetry.ModeFull
-	if changed("install-kube-state-metrics") || previous == nil {
+	if changed("install-kube-state-metrics") || release == nil {
 		telemetryConfig.ScrapeKubeStateMetrics = installKubeStateMetrics
 	}
 	chart.Telemetry = telemetryConfig
-	installOperator, err := operator.PrepareOperator(ctx, *chart, previous, changed)
+	prepared, err := operator.PrepareOperator(ctx, *chart, release, changed)
 	if err != nil {
 		return err
 	}
@@ -844,15 +846,11 @@ func performDeploy(cmd *cobra.Command, opts deployOptions, obj *preparedInstance
 		}
 	}
 
-	if err := checkOperatorArch(ctx, chart.ChartVersion, opts.allowUnsupportedArch); err != nil {
-		return err
-	}
-
 	// Deploy the W&B operator.
 	fmt.Printf("[%d/%d] Deploying Required operators...", currentStep, totalSteps)
 	start := time.Now()
 
-	if err := installOperator(); err != nil {
+	if err := prepared.Install(ctx); err != nil {
 		fmt.Println(" ✗")
 		return err
 	}
@@ -1092,24 +1090,11 @@ func (opts deployOptions) ensureNginxGateway(ctx context.Context, kindPorts bool
 func (opts deployOptions) ensureCertManager(ctx context.Context) error {
 	start := time.Now()
 
-	switch opts.installCertManagerMode {
-	case certManagerInstallModeAuto:
-		if err := operator.InstallCertManager(ctx, opts.enableGatewayAPI, true, opts.chart.Mirror); err != nil {
-			fmt.Println(" ✗")
-			return err
-		}
-	case certManagerInstallModeTrue:
-		if err := operator.InstallCertManager(ctx, opts.enableGatewayAPI, false, opts.chart.Mirror); err != nil {
-			fmt.Println(" ✗")
-			return err
-		}
-	case certManagerInstallModeFalse:
-		// Skip installation and only verify cert-manager readiness below.
-	default:
+	err := operator.InstallCertManager(ctx, opts.enableGatewayAPI, opts.installCertManagerMode == certManagerInstallModeAuto, opts.chart.Mirror)
+	if err != nil {
 		fmt.Println(" ✗")
-		return fmt.Errorf("invalid --install-cert-manager value %q (expected: auto, true, false)", opts.installCertManagerMode)
+		return err
 	}
-
 	if err := operator.WaitForCertManager(ctx, 5*time.Minute); err != nil {
 		fmt.Println(" ✗")
 		return err

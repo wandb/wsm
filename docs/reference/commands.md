@@ -31,10 +31,9 @@ wsm deploy-v2 operator [flags]
 | `--cluster-name` | From `--context` | Name of the Kind cluster to create or reuse with `--setup-k8s-cluster`. For a new cluster, it must match the name after `kind-` in the context. |
 | `--workers` | `0` | Number of Kind worker nodes |
 | `--kind-node-image` | upstream pinned image | Kind node image, e.g. `myreg.example.com/kindest/node:v1.35.1@sha256:…` (only used with `--setup-k8s-cluster`) |
-| `--operator-chart-version` | `2.0.0-beta.10` | Operator Helm chart version (a leading `v` is accepted) |
-| `--operator-install-timeout` | `0s` | Helm timeout in seconds, minutes, or hours, such as `30s`, `5m`, or `1h`. `0` uses Helm's default. |
+| `--operator-chart-version` | `2.0.0-beta.10` | Exact Operator Helm chart version. A leading `v` is accepted. The chart selects the controller image. |
+| `--operator-install-timeout` | `0s` | Helm timeout in seconds, minutes, or hours, such as `30s`, `5m`, or `1h`. `0` gives Helm hooks and operator readiness checks five minutes each. |
 | `--operator-image-pull-policy` | `IfNotPresent` | Operator image pull policy: `Always`, `IfNotPresent`, or `Never` (case-insensitive). |
-| `--operator-version` | — | Operator image version (defaults to chart value) |
 | `--operator-namespace` | `wandb-operators` | Namespace for the operator |
 | `--install-cert-manager` | `auto` | Cert-manager install mode: `auto`, `true`, `false` |
 | `--install-nginx-gateway` | `auto` | Nginx-gateway-fabric install mode: `auto` (reuse an existing install, never upgrade it), `true` (install, or upgrade an existing release to the pinned version together with its CRDs and the Gateway API CRDs), `false`. See [Upgrade nginx-gateway-fabric](../operations/managing.md#upgrade-nginx-gateway-fabric). |
@@ -67,6 +66,8 @@ wsm deploy-v2 operator [flags]
 By default, `operator` installs the shared services and skips instance files and overrides. Use `wsm deploy-v2 wandb deploy` to create an instance afterward, or pass `--include-cr` to do both in one run. The instance namespace can differ from the existing telemetry namespace. Adding an instance does not move the stack or extend its collection coverage.
 
 For a version-only upgrade, use the same context and operator namespace. Omitted flags retain the installed telemetry mode, forwarding settings, OpenShift profile, operator pull policy and Watchtower grants. Pass explicit values to change them. If the forwarding destination changes, replace existing headers explicitly to avoid sending them to a different service. For a mirrored installation, repeat `--mirror-registry` and any registry trust settings so WSM can fetch the selected chart.
+
+WSM renders the target chart and checks required definitions before changing shared releases. Resolve a failed or pending Helm release, missing active telemetry definitions, or a chart-owned W&B instance before upgrading. WSM blocks a chart transition that drops a namespace from the release, even with a saved `helm.sh/resource-policy: keep` annotation. Helm checks the live annotation at deletion time, which can differ from the saved value. A namespace retained through each Helm phase is allowed. WSM rejects hooks in the proposed chart that manage namespaces or W&B instances. Back up existing resources before migrating ownership. Rendering checks chart inputs. Subsequent cluster operations can still fail.
 
 #### Examples
 

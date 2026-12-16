@@ -268,7 +268,13 @@ func CRDsEstablished(ctx context.Context, mode string) (bool, error) {
 	}
 	for _, name := range names {
 		crd, err := dyn.Resource(crdGVR).Get(ctx, name, metav1.GetOptions{})
-		if err != nil || !crdEstablished(crd.Object) {
+		if errors.IsNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("read telemetry CRD %s: %w", name, err)
+		}
+		if !crdEstablished(crd.Object) {
 			return false, nil
 		}
 	}

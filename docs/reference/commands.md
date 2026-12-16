@@ -220,8 +220,8 @@ wsm deploy-v2 wandb deploy [flags]
 | `--proxy-http-secret` | — | Secret ref `<name>:<key>` for a credentialed `HTTP_PROXY` URL (`spec.global.proxy.httpProxy.valueFrom`). Use this rather than `--proxy-http-url` when the URL embeds `user:pass@` — the operator rejects credentials in a literal value |
 | `--proxy-https-secret` | — | Secret ref `<name>:<key>` for a credentialed `HTTPS_PROXY` URL (`spec.global.proxy.httpsProxy.valueFrom`) |
 | `--no-proxy` | — | Extra `NO_PROXY` entry appended to the operator's in-cluster exclusions (`spec.global.proxy.noProxy`); repeatable. Use for external endpoints (e.g. a BYOB object store) that must bypass the proxy |
-| `--objectstore-copies` | — | Managed object store replica copies (`spec.objectStore.managedObjectStore.copies`). Operator default applies when unset. Applies to the default managed instance only (see note below) |
-| `--object-store-storage-size` | — | Override the managed object store (SeaweedFS) storage size, e.g. `20Gi`. Must be under ~30Gi: the operator derives SeaweedFS `volumeSizeLimitMB` from it and the master rejects a limit ≥ 30000. Unset uses the size preset's default. Applies to the default managed instance only |
+| `--objectstore-copies` | — | Managed object store replica copies (`spec.objectStore.default.managedObjectStore.copies`). The Operator checks the copy count against the configured replica count. Zero allows the manifest or Operator default. Applies only to managed default storage. |
+| `--object-store-storage-size` | — | Override the managed object store (SeaweedFS) storage size, e.g. `20Gi`. Use a positive Kubernetes quantity, for example `100Gi`. Unset uses the size preset's default. Applies to the default managed instance only |
 | `--bucket-proxy` | — | Route object-store access through the W&B app instead of direct client access (`spec.wandb.bucketProxy`). Operator default applies when unset |
 | `--admin-console` | `true` | Enable the admin console (`spec.adminConsoleEnabled`). Disable it with `--admin-console=false` |
 | `--security-allow-user-team-creation` | — | Allow users to create teams (`spec.wandb.security.allowUserTeamCreation`) |

@@ -31,6 +31,7 @@ import (
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	certmanagermetav1 "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
+	appsv1 "github.com/wandb/operator/api/v1"
 	"github.com/wandb/operator/api/v2"
 	sigsyaml "sigs.k8s.io/yaml"
 )
@@ -126,7 +127,7 @@ func addWandbCRFlags(cmd *cobra.Command) {
 	fs.String("observability-mode", "off", "Enable observability for applications (off, full, forward); unset keeps per-database exporters on, off disables them")
 	fs.String("retention-policy", "detach", "Retention policy for W&B instance (detach, purge) - defaults to detach")
 	fs.String("size", string(defaultWandbSize), "W&B instance size (dev, micro, small, medium, large, xlarge, xxlarge)")
-	fs.String("object-store-storage-size", "", "Override the managed object store (SeaweedFS) storage size, e.g. 20Gi. Must be < 30Gi: the operator derives SeaweedFS volumeSizeLimitMB from this and the master rejects a limit >= 30000. Leave empty to use the size preset's default.")
+	fs.String("object-store-storage-size", "", "Override the managed object store (SeaweedFS) storage size, e.g. 20Gi. Must be a positive Kubernetes quantity. Leave empty to use the size preset's default.")
 	fs.String("wandb-hostname", "http://localhost:8080", "Hostname to use for the W&B instance")
 	fs.String("wandb-version", "", fmt.Sprintf("Server manifest version (defaults to %s when unset; must be >= %s; a leading v is accepted)", defaultWandbVersion, minWandbVersion))
 	fs.String("manifest-repository", "", "Server manifest source: an OCI repository (bare paths default to oci://, e.g. oci://harbor.corp/wandb/server-manifest) or a file:// path mounted onto the operator pod. Defaults to oci://<mirror>/wandb/server-manifest when --mirror-registry is set, else the operator default.")
@@ -143,8 +144,8 @@ func addWandbCRFlags(cmd *cobra.Command) {
 	fs.StringArray("custom-ca-cert-file", nil, "Path to a PEM CA certificate to trust in W&B workloads; repeatable (spec.global.customCACerts; optional)")
 	fs.StringArray("image-pull-secret", nil, "Name of a dockerconfigjson Secret for private-registry image pulls; repeatable (spec.global.imagePullSecrets; optional)")
 	fs.String("custom-ca-configmap", "", "Name of a ConfigMap holding CA certificates to trust in W&B workloads (spec.global.caCertsConfigMap; optional)")
-	fs.Int32("objectstore-copies", 0, "Managed object store replica copies (spec.objectStore.managedObjectStore.copies; optional, operator default when unset)")
-	fs.Bool("bucket-proxy", false, "Route object-store access through the W&B app instead of direct client access (spec.wandb.bucketProxy; optional, operator default when unset)")
+	fs.Int32("objectstore-copies", 0, "Extra managed storage copies (Operator requires 0 to replicas minus one when replicas are specified, zero uses defaults)")
+	fs.Bool("bucket-proxy", false, "Route object-store access through the W&B app instead of direct client access (spec.wandb.bucketProxy; forced on for managed default storage)")
 	fs.Bool("admin-console", true, "Enable the admin console (spec.adminConsoleEnabled; disable with --admin-console=false)")
 	fs.Bool("security-allow-user-team-creation", false, "Allow users to create teams (spec.wandb.security.allowUserTeamCreation; optional)")
 	fs.Bool("security-disable-code-saving", false, "Disable code saving (spec.wandb.security.disableCodeSaving; optional)")
@@ -1489,6 +1490,9 @@ func prepareInstance(cmd *cobra.Command, f wandbCRFlags, include bool) (*unstruc
 		return nil, err
 	}
 
+	if cr.Spec.ObjectStore[v2.DefaultInstanceName].ExternalObjectStore == nil && !cr.Spec.Wandb.BucketProxy && f.bucketProxy != nil {
+		fmt.Fprintln(os.Stderr, "Warning: the operator enables bucket proxy for managed default storage")
+	}
 	wandb := cr.Spec.Wandb
 	if err := unstructured.SetNestedField(obj.Object, wandb.Version, "spec", "wandb", "version"); err != nil {
 		return nil, err
@@ -1555,6 +1559,9 @@ func validateInstance(cr *v2.WeightsAndBiases, f wandbCRFlags) error {
 	if err := validateWandbVersion(s.Wandb.Version); err != nil {
 		return err
 	}
+	if err := validateManagedServices(cr, f); err != nil {
+		return err
+	}
 	return validateManifestRepository(s.Wandb.ManifestRepository, f)
 }
 
@@ -1571,6 +1578,81 @@ func validateManifestRepository(repo string, f wandbCRFlags) error {
 		return errors.New("--insecure-registry: the operator requires HTTPS for an OCI manifest; use --registry-ca-file or a mounted file:// manifest")
 	}
 	return nil
+}
+
+func validateManagedServices(cr *v2.WeightsAndBiases, f wandbCRFlags) error {
+	s := &cr.Spec
+	const key = v2.DefaultInstanceName
+	_, mysql := s.MySQL[key]
+	_, redis := s.Redis[key]
+	_, ch := s.ClickHouse[key]
+	store, ok := s.ObjectStore[key]
+	if (len(s.MySQL) > 0 && !mysql) || (len(s.Redis) > 0 && !redis) || (len(s.ClickHouse) > 0 && !ch) || (len(s.ObjectStore) > 0 && !ok) {
+		return errors.New("nonempty mysql, redis, clickhouse and objectStore maps must each contain a default instance")
+	}
+	for name, db := range s.MySQL {
+		if db.ExternalMysql != nil && db.ManagedMysql != nil {
+			return fmt.Errorf("mysql.%s cannot be both managed and external", name)
+		}
+	}
+	for name, db := range s.Redis {
+		if db.ExternalRedis != nil && db.ManagedRedis != nil {
+			return fmt.Errorf("redis.%s cannot be both managed and external", name)
+		}
+	}
+	for name, db := range s.ClickHouse {
+		if db.ExternalClickHouse != nil && db.ManagedClickHouse != nil {
+			return fmt.Errorf("clickhouse.%s cannot be both managed and external", name)
+		}
+	}
+	_, pending := cr.Annotations[appsv1.BucketPendingAnnotation]
+	for name, o := range s.ObjectStore {
+		if o.ExternalObjectStore != nil && o.ExternalObjectStore.Bucket.IsZero() && !pending {
+			return fmt.Errorf("objectStore.%s requires an external bucket or Secret reference", name)
+		}
+		m := o.ManagedObjectStore
+		if m == nil {
+			continue
+		}
+		if o.ExternalObjectStore != nil {
+			return fmt.Errorf("objectStore.%s cannot be both managed and external", name)
+		}
+		for _, size := range []string{m.StorageSize, m.SeaweedObjectStoreSpec.FilerStorageSize} {
+			if size != "" {
+				if q, err := resource.ParseQuantity(size); err != nil || q.Sign() <= 0 {
+					return fmt.Errorf("objectStore.%s storage size must be a positive quantity, e.g. 100Gi", name)
+				}
+			}
+		}
+	}
+	if store.ExternalObjectStore != nil && (f.objectStoreStorageSize != "" || f.objectStoreCopies != nil) {
+		return errors.New("managed storage size and copies cannot be applied to an external object store")
+	}
+	return nil
+}
+
+func applyStorageFlags(spec *v2.WeightsAndBiasesSpec, f wandbCRFlags) {
+	if f.objectStoreStorageSize == "" && f.objectStoreCopies == nil {
+		return
+	}
+	const key = v2.DefaultInstanceName
+	if len(spec.ObjectStore) == 0 {
+		spec.ObjectStore = map[string]v2.ObjectStoreSpec{key: {}}
+	}
+	store, ok := spec.ObjectStore[key]
+	if !ok || store.ExternalObjectStore != nil {
+		return
+	}
+	if store.ManagedObjectStore == nil {
+		store.ManagedObjectStore = operator.DefaultWandbCR().Spec.ObjectStore[key].ManagedObjectStore
+		spec.ObjectStore[key] = store
+	}
+	if f.objectStoreStorageSize != "" {
+		store.ManagedObjectStore.StorageSize = f.objectStoreStorageSize
+	}
+	if f.objectStoreCopies != nil {
+		store.ManagedObjectStore.Copies = *f.objectStoreCopies
+	}
 }
 
 func processWandbCR(cmd *cobra.Command, f wandbCRFlags, wandbCR *v2.WeightsAndBiases) error {
@@ -1603,23 +1685,6 @@ func processWandbCR(cmd *cobra.Command, f wandbCRFlags, wandbCR *v2.WeightsAndBi
 
 	if f.manifestRepo != "" {
 		wandbCR.Spec.Wandb.ManifestRepository = f.manifestRepo
-	}
-
-	// Override the managed object store storage size when requested. The operator
-	// derives SeaweedFS's master volumeSizeLimitMB from this value (storage / 1MiB)
-	// and the master refuses to start with a limit >= 30000, so the size preset's
-	// default (e.g. 100Gi -> 102400) crashes SeaweedFS. Keep this under 30Gi.
-	if f.objectStoreStorageSize != "" {
-		q, err := resource.ParseQuantity(f.objectStoreStorageSize)
-		if err != nil {
-			return fmt.Errorf("--object-store-storage-size %q is not a valid quantity: %w", f.objectStoreStorageSize, err)
-		}
-		if mib := q.Value() / (1024 * 1024); mib >= 30000 {
-			return fmt.Errorf("--object-store-storage-size %q yields SeaweedFS volumeSizeLimitMB %d; must be < 30000 (keep it under ~30Gi)", f.objectStoreStorageSize, mib)
-		}
-		if o, ok := wandbCR.Spec.ObjectStore[v2.DefaultInstanceName]; ok && o.ManagedObjectStore != nil {
-			o.ManagedObjectStore.StorageSize = f.objectStoreStorageSize
-		}
 	}
 
 	if f.license != "" && f.licenseFile != "" {
@@ -1790,11 +1855,9 @@ func processWandbCR(cmd *cobra.Command, f wandbCRFlags, wandbCR *v2.WeightsAndBi
 		}
 	}
 
-	// Telemetry and copies mutate the single instance under DefaultInstanceName —
-	// the one wsm's template builds. A --cr-file that keys managed infra under a
-	// different instance name won't be touched by these flags; author such CRs
-	// with telemetry/copies set directly.
-	// Unset leaves the operator default (enabled); only an explicit mode overrides it.
+	applyStorageFlags(&wandbCR.Spec, f)
+
+	// Only an explicit mode overrides telemetry on existing managed defaults.
 	if cmd.Flags().Changed("observability-mode") {
 		enabled := f.telemetryMode != telemetry.ModeOff
 		// The map value is a struct copy, but ManagedX are pointers, so mutating
@@ -1813,12 +1876,6 @@ func processWandbCR(cmd *cobra.Command, f wandbCRFlags, wandbCR *v2.WeightsAndBi
 		}
 		if o, ok := wandbCR.Spec.ObjectStore[v2.DefaultInstanceName]; ok && o.ManagedObjectStore != nil {
 			o.ManagedObjectStore.Telemetry.Enabled = enabled
-		}
-	}
-
-	if f.objectStoreCopies != nil {
-		if o, ok := wandbCR.Spec.ObjectStore[v2.DefaultInstanceName]; ok && o.ManagedObjectStore != nil {
-			o.ManagedObjectStore.Copies = *f.objectStoreCopies
 		}
 	}
 

@@ -11,6 +11,12 @@ kind: WeightsAndBiases
 
 WSM's built-in template disables internal service authentication. When a supplied YAML file omits `spec.wandb.internalServiceAuth.enabled`, beta.10 admission enables it. Set the field explicitly to keep the same behavior across both paths.
 
+## Managed infrastructure
+
+An omitted or empty MySQL, Redis, ClickHouse or object store map gets a managed `default` instance. A nonempty map must include `default`. Set additional named instances in YAML. Explicit exporter settings on named entries are preserved. Kafka is managed by the Operator.
+
+The Operator enables `spec.wandb.bucketProxy` for managed default storage. External default storage respects the supplied value. WSM rejects managed size and copy flags for an external default bucket. With managed storage, those flags work even if the file omits the storage section. The Operator rejects negative copy counts. With an explicit replica count, the maximum number of extra copies is one less than that count. Zero leaves replication to the server manifest or Operator defaults.
+
 ## Top-Level Fields
 
 | Field | Type | Required | Description |

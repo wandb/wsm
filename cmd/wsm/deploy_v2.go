@@ -816,9 +816,11 @@ func performDeploy(cmd *cobra.Command, opts deployOptions, obj *preparedInstance
 	}
 
 	// Step: Ensure cert-manager
+	certManagerInstalled := false
 	if opts.installCertManagerMode != certManagerInstallModeFalse {
 		fmt.Printf("[%d/%d] Ensuring cert-manager...", currentStep, totalSteps)
-		if err := opts.ensureCertManager(ctx); err != nil {
+		certManagerInstalled, err = opts.ensureCertManager(ctx)
+		if err != nil {
 			return err
 		}
 		currentStep++
@@ -877,7 +879,10 @@ func performDeploy(cmd *cobra.Command, opts deployOptions, obj *preparedInstance
 	// Add to the marker rather than overwrite it: a re-run that skips a component
 	// (e.g. --install-nginx-gateway=false) leaves an earlier install in place, so
 	// wsm must keep owning it or cluster cleanup would strand it.
-	markers := []string{"cert-manager", "operator"}
+	markers := []string{"operator"}
+	if certManagerInstalled {
+		markers = append(markers, "cert-manager")
+	}
 	if nginxGateway.WsmOwned {
 		markers = append(markers, "nginx-gateway")
 	}
@@ -1087,21 +1092,21 @@ func (opts deployOptions) ensureNginxGateway(ctx context.Context, kindPorts bool
 	return nginxGateway, nil
 }
 
-func (opts deployOptions) ensureCertManager(ctx context.Context) error {
+func (opts deployOptions) ensureCertManager(ctx context.Context) (bool, error) {
 	start := time.Now()
 
-	err := operator.InstallCertManager(ctx, opts.enableGatewayAPI, opts.installCertManagerMode == certManagerInstallModeAuto, opts.chart.Mirror)
+	installed, err := operator.InstallCertManager(ctx, opts.enableGatewayAPI, opts.installCertManagerMode == certManagerInstallModeAuto, opts.chart.Mirror)
 	if err != nil {
 		fmt.Println(" ✗")
-		return err
+		return false, err
 	}
 	if err := operator.WaitForCertManager(ctx, 5*time.Minute); err != nil {
 		fmt.Println(" ✗")
-		return err
+		return false, err
 	}
 
 	fmt.Printf(" ✓ (%s)\n", time.Since(start).Round(time.Second))
-	return nil
+	return installed, nil
 }
 
 func (opts deployOptions) ensureKubeStateMetrics(ctx context.Context, install bool) (bool, error) {

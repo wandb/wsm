@@ -158,21 +158,21 @@ type MirrorConfig struct {
 	CAFile   string // path to a PEM CA bundle to trust for an HTTPS mirror (self-signed / internal CA)
 }
 
-// InstallCertManager installs cert-manager.
+// InstallCertManager returns true only when this call created the Helm release.
 // When skipIfPresent is true, installation is skipped if the cert-manager deployment already exists.
-func InstallCertManager(ctx context.Context, enableGatewayAPI bool, skipIfPresent bool, mirror *MirrorConfig) error {
+func InstallCertManager(ctx context.Context, enableGatewayAPI bool, skipIfPresent bool, mirror *MirrorConfig) (bool, error) {
 	if skipIfPresent {
 		deploymentExists, err := certManagerDeploymentExists(ctx)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if deploymentExists {
-			return nil
+			return false, nil
 		}
 	}
 
 	if err := CreateNamespace(ctx, certManagerNamespace); err != nil {
-		return err
+		return false, err
 	}
 
 	// Initialize Helm settings
@@ -183,7 +183,7 @@ func InstallCertManager(ctx context.Context, enableGatewayAPI bool, skipIfPresen
 	// Initialize action configuration
 	actionConfig, err := initActionConfig(settings)
 	if err != nil {
-		return fmt.Errorf("failed to initialize action config: %w", err)
+		return false, fmt.Errorf("failed to initialize action config: %w", err)
 	}
 
 	// Create registry client. Plain-HTTP / TLS-skip needed for self-hosted
@@ -191,14 +191,17 @@ func InstallCertManager(ctx context.Context, enableGatewayAPI bool, skipIfPresen
 	plainHTTP := mirror != nil && mirror.Insecure
 	registryClient, err := newRegistryClient(settings, "", "", mirrorCAFile(mirror), plainHTTP, plainHTTP)
 	if err != nil {
-		return fmt.Errorf("failed to create registry client: %w", err)
+		return false, fmt.Errorf("failed to create registry client: %w", err)
 	}
 	actionConfig.RegistryClient = registryClient
 
 	// Check if release already exists
 	releaseExists, err := checkReleaseExists(actionConfig, certManagerReleaseName)
 	if err != nil {
-		return fmt.Errorf("failed to check if release exists: %w", err)
+		return false, fmt.Errorf("failed to check if release exists: %w", err)
+	}
+	if skipIfPresent && releaseExists {
+		return false, fmt.Errorf("cert-manager release exists without its deployment, repair it or explicitly upgrade with --install-cert-manager=true")
 	}
 
 	chartRef := certManagerChartRef
@@ -238,19 +241,19 @@ func InstallCertManager(ctx context.Context, enableGatewayAPI bool, skipIfPresen
 		// Get the chart
 		cp, err := upgradeClient.LocateChart(chartRef, settings)
 		if err != nil {
-			return fmt.Errorf("failed to locate cert-manager chart: %w", err)
+			return false, fmt.Errorf("failed to locate cert-manager chart: %w", err)
 		}
 
 		// Load the chart
 		chartRequested, err := loader.Load(cp)
 		if err != nil {
-			return fmt.Errorf("failed to load cert-manager chart: %w", err)
+			return false, fmt.Errorf("failed to load cert-manager chart: %w", err)
 		}
 
 		// Run the upgrade
 		_, err = upgradeClient.RunWithContext(ctx, certManagerReleaseName, chartRequested, releaseValues)
 		if err != nil {
-			return fmt.Errorf("failed to upgrade cert-manager: %w", err)
+			return false, fmt.Errorf("failed to upgrade cert-manager: %w", err)
 		}
 	} else {
 		// Create install action
@@ -263,23 +266,23 @@ func InstallCertManager(ctx context.Context, enableGatewayAPI bool, skipIfPresen
 		// Get the chart
 		cp, err := installClient.LocateChart(chartRef, settings)
 		if err != nil {
-			return fmt.Errorf("failed to locate cert-manager chart: %w", err)
+			return false, fmt.Errorf("failed to locate cert-manager chart: %w", err)
 		}
 
 		// Load the chart
 		chartRequested, err := loader.Load(cp)
 		if err != nil {
-			return fmt.Errorf("failed to load cert-manager chart: %w", err)
+			return false, fmt.Errorf("failed to load cert-manager chart: %w", err)
 		}
 
 		// Run the install
 		_, err = installClient.RunWithContext(ctx, chartRequested, releaseValues)
 		if err != nil {
-			return fmt.Errorf("failed to install cert-manager: %w", err)
+			return false, fmt.Errorf("failed to install cert-manager: %w", err)
 		}
 	}
 
-	return nil
+	return !releaseExists, nil
 }
 
 // WaitForCertManager waits for cert-manager to be ready

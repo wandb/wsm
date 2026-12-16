@@ -72,18 +72,9 @@ func PreflightCmd() *cobra.Command {
 			if kubeContext != "" {
 				kubectl.SetContext(kubeContext)
 			}
-			data, err := os.ReadFile(args[0])
+			cr, err := readPreflightCR(args[0], namespace)
 			if err != nil {
-				return fmt.Errorf("failed to read CR file: %w", err)
-			}
-			cr, err := preflight.ReadCR(data)
-			if err != nil {
-				return fmt.Errorf("%s: %w", args[0], err)
-			}
-			// Mirrors deploy-v2, which places the CR in --wandb-namespace regardless of
-			// the file's metadata.namespace, so Secrets resolve where they will live.
-			if namespace != "" {
-				cr.SetNamespace(namespace)
+				return err
 			}
 			opts := releaseCompatibility.execOptions(cmd)
 			opts.Offline = offline
@@ -116,6 +107,31 @@ func PreflightCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Print actionable warnings, notices, and failure explanations after the summary")
 
 	return cmd
+}
+
+// readPreflightCR reads the CR file that standalone preflight checks. The file
+// may be a convert-v2 output, so the literal v1 values parked in the pending
+// annotations are filled in, the same way convert-v2 does for its own checks.
+// The file on disk is not changed.
+func readPreflightCR(path, namespace string) (*unstructured.Unstructured, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read CR file: %w", err)
+	}
+	cr, err := preflight.ReadCR(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	// Mirrors deploy-v2, which places the CR in --wandb-namespace regardless of
+	// the file's metadata.namespace, so Secrets resolve where they will live.
+	if namespace != "" {
+		cr.SetNamespace(namespace)
+	}
+	cr, err = preflight.WithLegacyPendingValues(cr)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return cr, nil
 }
 
 // preflightReleaseFlags are the release inputs shared by standalone and

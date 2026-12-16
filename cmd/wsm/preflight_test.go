@@ -1,12 +1,16 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
+	apiv1 "github.com/wandb/operator/api/v1"
 	operatorPreflight "github.com/wandb/operator/pkg/preflight"
 	"github.com/wandb/wsm/pkg/preflight"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 func TestFormatPreflightResultsConcise(t *testing.T) {
@@ -177,5 +181,38 @@ func preflightOutputTestRuns() []preflight.CheckRun {
 			Check: "externalRedisCheck", Outcome: operatorPreflight.OutcomeSkipped,
 			Message: "not reachable from this machine", CoveredBy: "externalRedisInClusterCheck",
 		}},
+	}
+}
+
+func TestReadPreflightCRFillsLegacyPendingValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wandb-v2.yaml")
+	data := `apiVersion: apps.wandb.com/v2
+kind: WeightsAndBiases
+metadata:
+  name: wandb
+  namespace: default
+  annotations:
+    ` + apiv1.MySQLPendingAnnotation + `: '{"host":"mysql.example.com","port":3306,"database":"wandb","user":"wandb","password":"literal"}'
+spec:
+  mysql:
+    default:
+      externalMysql: {}
+`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cr, err := readPreflightCR(path, "wandb")
+	if err != nil {
+		t.Fatalf("readPreflightCR: %v", err)
+	}
+	if cr.GetNamespace() != "wandb" {
+		t.Errorf("namespace = %q, want wandb", cr.GetNamespace())
+	}
+	if host, _, _ := unstructured.NestedString(cr.Object, "spec", "mysql", "default", "externalMysql", "host", "value"); host != "mysql.example.com" {
+		t.Errorf("externalMysql host = %q, want mysql.example.com", host)
+	}
+	if onDisk, _ := os.ReadFile(path); string(onDisk) != data {
+		t.Error("readPreflightCR modified the CR file")
 	}
 }

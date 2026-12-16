@@ -1017,6 +1017,8 @@ To skip checks, list their names (comma-separated) in the CR's `skipPreflights` 
       skipPreflights: externalMysqlCheck
   ```
 
+A CR file written by `wsm convert-v2` can be checked directly. Literal v1 MySQL, Redis, ClickHouse and bucket connection values parked in `legacy.operator.wandb.com/*-pending` annotations are filled into the CR that preflight checks, as `convert-v2` does; the file is unchanged.
+
 > **Note:** checks run from the machine running `wsm`, not from inside the cluster. An endpoint reachable only from the cluster network (`*.svc`, a private VPC) can `FAIL` here even though W&B pods can reach it. The operator runs
 the same checks in-cluster during reconcile and reports them in the CR's `status.preflights`.
 

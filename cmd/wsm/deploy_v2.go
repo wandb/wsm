@@ -374,26 +374,25 @@ func wandbCreateCmd() *cobra.Command {
 	return cmd
 }
 
+type deployOptions struct {
+	chart                       operator.OperatorOptions
+	setupCluster                bool
+	installCertManagerMode      string
+	installNginxGatewayMode     string
+	installKubeStateMetricsMode string
+	enableGatewayAPI            bool
+	clusterName                 string
+	workers                     int
+	kindNodeImage               string
+	gatewayCRDURL               string
+	skipGatewayCRDs             bool
+	allowUnsupportedArch        bool
+}
+
 func operatorDeployCmd() *cobra.Command {
-	var setupCluster bool
-	var installCertManagerMode string
-	var installNginxGatewayMode string
-	var installKubeStateMetricsMode string
-	var enableGatewayAPI bool
-	var clusterName string
-	var workers int
-	var kindNodeImage string
-	var operatorChartVersion string
-	var operatorNamespace string
-	var operatorInstallTimeout time.Duration
+	var flags deployOptions
 	var operatorImagePullPolicy string
 	var includeCR bool
-	var gatewayCRDURL string
-	var skipGatewayCRDs bool
-	var allowUnsupportedArch bool
-	var openshift bool
-	var watchtowerEnableSecretWrites bool
-	var watchtowerEnableDBAdmin bool
 
 	cmd := &cobra.Command{
 		Use:   "operator",
@@ -405,16 +404,14 @@ overrides) only take effect with --include-cr; without it, deploy the instance
 afterwards with 'wsm deploy-v2 wandb deploy'. The air-gapped and observability
 flags also configure the operator install itself.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// By default (--include-cr=false) this phase installs only the operator
-			// stack (cert-manager, nginx-gateway, the wandb-operator + the
-			// managed-service operators); the W&B instance is a separate phase
-			// (`wsm deploy-v2 wandb deploy`). The CR flags are still read so
-			// --include-cr can deploy the CR in the same run.
+			opts := flags
 			f := wandbCRFlagsFrom(cmd)
+			opts.installNginxGatewayMode = strings.ToLower(strings.TrimSpace(opts.installNginxGatewayMode))
+			opts.installCertManagerMode = strings.ToLower(strings.TrimSpace(opts.installCertManagerMode))
+			opts.installKubeStateMetricsMode = strings.ToLower(strings.TrimSpace(opts.installKubeStateMetricsMode))
 			createAwsIngressClass, _ := cmd.Flags().GetBool("create-aws-ingress-class")
 			createAwsStorageClass, _ := cmd.Flags().GetBool("create-aws-storage-class")
 			telemetryConfig := telemetryConfigFrom(cmd)
-
 			// The CR only reconciles this run when --include-cr is set; otherwise the
 			// operator stack still installs and an unusable manifest source is a warning.
 			if err := normalizeMirrorManifestSource(&f, includeCR); err != nil {
@@ -424,13 +421,13 @@ flags also configure the operator install itself.`,
 			if err := validateObservabilityMode(telemetryConfig.Mode); err != nil {
 				return err
 			}
-			if err := validateKubeStateMetricsInstallMode(installKubeStateMetricsMode); err != nil {
+			if err := validateKubeStateMetricsInstallMode(opts.installKubeStateMetricsMode); err != nil {
 				return err
 			}
-			switch strings.ToLower(strings.TrimSpace(installNginxGatewayMode)) {
+			switch opts.installNginxGatewayMode {
 			case nginxGatewayInstallModeAuto, nginxGatewayInstallModeTrue, nginxGatewayInstallModeFalse:
 			default:
-				return fmt.Errorf("invalid --install-nginx-gateway %q (expected: auto, true, false)", installNginxGatewayMode)
+				return fmt.Errorf("invalid --install-nginx-gateway %q (expected: auto, true, false)", opts.installNginxGatewayMode)
 			}
 			if telemetryConfig.Mode == telemetry.ModeForward && telemetryConfig.ForwardEndpoint == "" {
 				return fmt.Errorf("--observability-mode=forward requires --observability-forward-endpoint")
@@ -445,8 +442,8 @@ flags also configure the operator install itself.`,
 			if err != nil {
 				return fmt.Errorf("invalid --operator-image-pull-policy %q (%w)", operatorImagePullPolicy, err)
 			}
-			if operatorInstallTimeout < 0 {
-				return fmt.Errorf("--operator-install-timeout must not be negative: %s", operatorInstallTimeout)
+			if opts.chart.InstallTimeout < 0 {
+				return fmt.Errorf("--operator-install-timeout must not be negative: %s", opts.chart.InstallTimeout)
 			}
 			crOverrides, err := operator.ParseCROverrides(f.crSet)
 			if err != nil {
@@ -474,40 +471,19 @@ flags also configure the operator install itself.`,
 				}
 			}
 
-			// Perform the deployment
+			opts.chart.Telemetry = telemetryConfig
+			opts.chart.ImagePullPolicy = operatorPullPolicy
+			opts.chart.ImagePullSecrets = f.imagePullSecrets
+			opts.chart.TelemetryNamespace = f.wandbNamespace
+			if f.mirrorRegistry != "" {
+				opts.chart.Mirror = &operator.MirrorConfig{
+					Host:     strings.TrimRight(f.mirrorRegistry, "/"),
+					Insecure: f.insecureRegistry,
+					CAFile:   f.registryCAFile,
+				}
+			}
 			deployStart := time.Now()
-			if err := performDeploy(
-				setupCluster,
-				installCertManagerMode,
-				installNginxGatewayMode,
-				installKubeStateMetricsMode,
-				enableGatewayAPI,
-				includeCR,
-				clusterName,
-				telemetryConfig,
-				f.wandbNamespace,
-				workers,
-				operatorChartVersion,
-				operatorNamespace,
-				operatorInstallTimeout,
-				operatorPullPolicy,
-				f.createCA,
-				createAwsStorageClass,
-				createAwsIngressClass,
-				f.ingressClass,
-				kindNodeImage,
-				f.mirrorRegistry,
-				f.insecureRegistry,
-				f.registryCAFile,
-				f.imagePullSecrets,
-				gatewayCRDURL,
-				skipGatewayCRDs,
-				allowUnsupportedArch,
-				openshift,
-				watchtowerEnableSecretWrites,
-				watchtowerEnableDBAdmin,
-				crOverrides,
-			); err != nil {
+			if err := performDeploy(cmd, opts, includeCR, f.createCA, createAwsStorageClass, createAwsIngressClass, f.ingressClass, crOverrides); err != nil {
 				fmt.Printf("\n✗ Operator install failed: %v\n", err)
 				return err
 			}
@@ -516,8 +492,8 @@ flags also configure the operator install itself.`,
 
 			if includeCR {
 				fmt.Println("Access your W&B instance:")
-				if setupCluster {
-					fmt.Printf("  • Kubectl context: kind-%s\n", clusterName)
+				if opts.setupCluster {
+					fmt.Printf("  • Kubectl context: kind-%s\n", opts.clusterName)
 				}
 				fmt.Printf("  • Namespace: %s\n", f.wandbNamespace)
 				fmt.Printf("  • Status: kubectl get wandb -n %s\n", f.wandbNamespace)
@@ -530,27 +506,27 @@ flags also configure the operator install itself.`,
 		},
 	}
 
-	cmd.Flags().BoolVar(&setupCluster, "setup-k8s-cluster", false, "Setup a Kind cluster before deploying")
-	cmd.Flags().StringVar(&clusterName, "cluster-name", "kind", "Name of the Kind cluster (only used with --setup-k8s-cluster)")
-	cmd.Flags().IntVar(&workers, "workers", 0, "Number of worker nodes (only used with --setup-k8s-cluster)")
-	cmd.Flags().StringVar(&kindNodeImage, "kind-node-image", "", "Kind node image to use, e.g. myreg.example.com/kindest/node:v1.35.1@sha256:... (defaults to the upstream pinned image; only used with --setup-k8s-cluster)")
+	cmd.Flags().BoolVar(&flags.setupCluster, "setup-k8s-cluster", false, "Setup a Kind cluster before deploying")
+	cmd.Flags().StringVar(&flags.clusterName, "cluster-name", "kind", "Name of the Kind cluster (only used with --setup-k8s-cluster)")
+	cmd.Flags().IntVar(&flags.workers, "workers", 0, "Number of worker nodes (only used with --setup-k8s-cluster)")
+	cmd.Flags().StringVar(&flags.kindNodeImage, "kind-node-image", "", "Kind node image to use, e.g. myreg.example.com/kindest/node:v1.35.1@sha256:... (defaults to the upstream pinned image; only used with --setup-k8s-cluster)")
 
-	cmd.Flags().StringVar(&operatorChartVersion, "operator-chart-version", defaultOperatorChartVersion, "Operator Chart version, e.g. 2.0.0-beta.10 (a leading v is accepted)")
-	cmd.Flags().StringVar(&operatorNamespace, "operator-namespace", "wandb-operators", "Namespace for operator")
-	cmd.Flags().DurationVar(&operatorInstallTimeout, "operator-install-timeout", 0, "Helm timeout in seconds, minutes, or hours (for example 30s, 5m, or 1h; 0 uses Helm's default)")
+	cmd.Flags().StringVar(&flags.chart.ChartVersion, "operator-chart-version", defaultOperatorChartVersion, "Operator Chart version, e.g. 2.0.0-beta.10 (a leading v is accepted)")
+	cmd.Flags().StringVar(&flags.chart.Namespace, "operator-namespace", "wandb-operators", "Namespace for operator")
+	cmd.Flags().DurationVar(&flags.chart.InstallTimeout, "operator-install-timeout", 0, "Helm timeout in seconds, minutes, or hours (for example 30s, 5m, or 1h; 0 uses Helm's default)")
 	cmd.Flags().StringVar(&operatorImagePullPolicy, "operator-image-pull-policy", string(corev1.PullIfNotPresent), "Operator image pull policy (Always, IfNotPresent, or Never; case-insensitive)")
-	cmd.Flags().StringVar(&installCertManagerMode, "install-cert-manager", certManagerInstallModeAuto, "Cert-manager install mode: auto (detect and reuse existing), true (force install flow), false (skip installation)")
-	cmd.Flags().StringVar(&installNginxGatewayMode, "install-nginx-gateway", nginxGatewayInstallModeAuto, "Nginx-gateway-fabric install mode: auto (detect and reuse existing), true (force install flow), false (skip installation)")
-	cmd.Flags().StringVar(&installKubeStateMetricsMode, "install-kube-state-metrics", operator.KubeStateMetricsInstallModeFalse, "kube-state-metrics install mode, applied only when --observability-mode=full: false (default; wsm won't install or remove KSM), auto (detect and reuse existing, else install), true (force install)")
+	cmd.Flags().StringVar(&flags.installCertManagerMode, "install-cert-manager", certManagerInstallModeAuto, "Cert-manager install mode: auto (detect and reuse existing), true (force install flow), false (skip installation)")
+	cmd.Flags().StringVar(&flags.installNginxGatewayMode, "install-nginx-gateway", nginxGatewayInstallModeAuto, "Nginx-gateway-fabric install mode: auto (detect and reuse existing), true (force install flow), false (skip installation)")
+	cmd.Flags().StringVar(&flags.installKubeStateMetricsMode, "install-kube-state-metrics", operator.KubeStateMetricsInstallModeFalse, "kube-state-metrics install mode, applied only when --observability-mode=full: false (default; wsm won't install or remove KSM), auto (detect and reuse existing, else install), true (force install)")
 
-	cmd.Flags().BoolVar(&enableGatewayAPI, "enable-gateway-api", true, "Enable Gateway API support for cert-manager")
+	cmd.Flags().BoolVar(&flags.enableGatewayAPI, "enable-gateway-api", true, "Enable Gateway API support for cert-manager")
 	cmd.Flags().BoolVar(&includeCR, "include-cr", false, "Also deploy the WeightsAndBiases CR in this run instead of leaving it to 'wsm deploy-v2 wandb deploy'")
-	cmd.Flags().StringVar(&gatewayCRDURL, "gateway-api-crd-url", "", "Fetch the Gateway API CRDs from this URL instead of the GitHub default (use a mirrored copy for air-gapped installs)")
-	cmd.Flags().BoolVar(&skipGatewayCRDs, "skip-gateway-api-crds", false, "Assume the Gateway API CRDs are already installed; fail instead of fetching them from the internet")
-	cmd.Flags().BoolVar(&allowUnsupportedArch, "allow-unsupported-arch", false, "Deploy even if the cluster has non-amd64 nodes. The wandb-operator image is published amd64-only and will crash under emulation on arm64 (e.g. Kind on Apple Silicon); set this only if you know your operator image is multi-arch.")
-	cmd.Flags().BoolVar(&openshift, "openshift", false, "Enable OpenShift compatibility for the operator and bundled managed-service pods")
-	cmd.Flags().BoolVar(&watchtowerEnableSecretWrites, "watchtower-enable-secret-writes", false, "Let Watchtower write Secrets in the install namespace (broad grant; see docs)")
-	cmd.Flags().BoolVar(&watchtowerEnableDBAdmin, "watchtower-enable-db-admin", false, "Enable Watchtower's email-domain DB migration (irreversible bulk rewrite; see docs)")
+	cmd.Flags().StringVar(&flags.gatewayCRDURL, "gateway-api-crd-url", "", "Fetch the Gateway API CRDs from this URL instead of the GitHub default (use a mirrored copy for air-gapped installs)")
+	cmd.Flags().BoolVar(&flags.skipGatewayCRDs, "skip-gateway-api-crds", false, "Assume the Gateway API CRDs are already installed; fail instead of fetching them from the internet")
+	cmd.Flags().BoolVar(&flags.allowUnsupportedArch, "allow-unsupported-arch", false, "Deploy even if the cluster has non-amd64 nodes. The wandb-operator image is published amd64-only and will crash under emulation on arm64 (e.g. Kind on Apple Silicon); set this only if you know your operator image is multi-arch.")
+	cmd.Flags().BoolVar(&flags.chart.OpenShift, "openshift", false, "Enable OpenShift compatibility for the operator and bundled managed-service pods")
+	cmd.Flags().BoolVar(&flags.chart.WatchtowerEnableSecretWrites, "watchtower-enable-secret-writes", false, "Let Watchtower write Secrets in the install namespace (broad grant; see docs)")
+	cmd.Flags().BoolVar(&flags.chart.WatchtowerEnableDBAdmin, "watchtower-enable-db-admin", false, "Enable Watchtower's email-domain DB migration (irreversible bulk rewrite; see docs)")
 
 	// Chart-only telemetry knobs. These configure the operator's telemetry Helm release, so they
 	// belong to `operator` alone — `wandb deploy` only applies the CR and can't honor them.
@@ -806,68 +782,25 @@ func checkOperatorArch(ctx context.Context, operatorImageTag string, allowUnsupp
 	return fmt.Errorf("%s\n  Pass --allow-unsupported-arch to override (only if you know your operator image is multi-arch)", msg)
 }
 
-func performDeploy(
-	setupCluster bool,
-	installCertManagerMode string,
-	installNginxGatewayMode string,
-	installKubeStateMetricsMode string,
-	enableGatewayAPI bool,
-	includeCR bool,
-	clusterName string,
-	telemetryConfig telemetry.Config,
-	wandbNamespace string,
-	workers int,
-	operatorChartVersion string,
-	operatorNamespace string,
-	operatorInstallTimeout time.Duration,
-	operatorPullPolicy corev1.PullPolicy,
-	createCA bool,
-	createAwsStorageClass bool,
-	createAwsIngressClass bool,
-	ingressClass string,
-	kindNodeImage string,
-	mirrorRegistry string,
-	insecureRegistry bool,
-	registryCAFile string,
-	imagePullSecrets []string,
-	gatewayCRDURL string,
-	skipGatewayCRDs bool,
-	allowUnsupportedArch bool,
-	openshift bool,
-	watchtowerEnableSecretWrites bool,
-	watchtowerEnableDBAdmin bool,
-	crOverrides []operator.CROverride,
-) error {
-	ctx := context.Background()
-
-	installNginxGatewayMode = strings.ToLower(strings.TrimSpace(installNginxGatewayMode))
-	installCertManagerMode = strings.ToLower(strings.TrimSpace(installCertManagerMode))
-	installKubeStateMetricsMode = strings.ToLower(strings.TrimSpace(installKubeStateMetricsMode))
-
-	var mirror *operator.MirrorConfig
-	if mirrorRegistry != "" {
-		mirror = &operator.MirrorConfig{
-			Host:     strings.TrimRight(mirrorRegistry, "/"),
-			Insecure: insecureRegistry,
-			CAFile:   registryCAFile,
-		}
-	}
-
+func performDeploy(cmd *cobra.Command, opts deployOptions, includeCR bool, createCA, createAwsStorageClass, createAwsIngressClass bool, ingressClass string, crOverrides []operator.CROverride) error {
+	ctx := cmd.Context()
+	chart := &opts.chart
+	mirror := chart.Mirror
 	// KSM only makes sense with the in-cluster telemetry stack (full). A bare =false
 	// is hands-off: wsm neither installs nor removes it.
-	manageKubeStateMetrics := installKubeStateMetricsMode != operator.KubeStateMetricsInstallModeFalse
-	installKubeStateMetrics := manageKubeStateMetrics && telemetryConfig.Mode == telemetry.ModeFull
+	manageKubeStateMetrics := opts.installKubeStateMetricsMode != operator.KubeStateMetricsInstallModeFalse
+	installKubeStateMetrics := manageKubeStateMetrics && chart.Telemetry.Mode == telemetry.ModeFull
 
 	// Turn on the operator chart's KSM scrape (off by default) whenever we're
 	// managing KSM under full, so its kube_* metrics actually get collected.
-	telemetryConfig.ScrapeKubeStateMetrics = installKubeStateMetrics
+	chart.Telemetry.ScrapeKubeStateMetrics = installKubeStateMetrics
 
 	// Calculate total steps based on flags
 	totalSteps := 2 // Always: ensure cert-manager, deploy operator
-	if setupCluster {
+	if opts.setupCluster {
 		totalSteps++
 	}
-	if installNginxGatewayMode != nginxGatewayInstallModeFalse {
+	if opts.installNginxGatewayMode != nginxGatewayInstallModeFalse {
 		totalSteps++
 	}
 	if installKubeStateMetrics {
@@ -876,8 +809,8 @@ func performDeploy(
 	currentStep := 1
 
 	// Step 1: Setup K8s cluster if requested
-	if setupCluster {
-		fmt.Printf("[%d/%d] Setting up cluster (%d workers)...", currentStep, totalSteps, workers)
+	if opts.setupCluster {
+		fmt.Printf("[%d/%d] Setting up cluster (%d workers)...", currentStep, totalSteps, opts.workers)
 		start := time.Now()
 
 		// When the user supplied --mirror-registry --insecure-registry on the
@@ -888,7 +821,7 @@ func performDeploy(
 		if mirror != nil && mirror.Insecure {
 			insecureRegistryHost = mirror.Host
 		}
-		err := performCreateCluster(ctx, clusterName, workers, 8080, 8443, kindNodeImage, insecureRegistryHost)
+		err := performCreateCluster(ctx, opts.clusterName, opts.workers, 8080, 8443, opts.kindNodeImage, insecureRegistryHost)
 		if err != nil {
 			return err
 		}
@@ -896,17 +829,17 @@ func performDeploy(
 		fmt.Printf(" ✓ (%s)\n", time.Since(start).Round(time.Second))
 		currentStep++
 	} else {
-		_ = clusterName
+		_ = opts.clusterName
 	}
 
 	// Step: Ensure nginx-gateway-fabric
 	var nginxGateway operator.NginxGatewayResult
-	if installNginxGatewayMode != nginxGatewayInstallModeFalse {
+	if opts.installNginxGatewayMode != nginxGatewayInstallModeFalse {
 		fmt.Printf("[%d/%d] Ensuring nginx-gateway-fabric...", currentStep, totalSteps)
 		start := time.Now()
 
 		var err error
-		nginxGateway, err = operator.InstallNginxGateway(ctx, installNginxGatewayMode == nginxGatewayInstallModeAuto, mirror, gatewayCRDURL, skipGatewayCRDs)
+		nginxGateway, err = operator.InstallNginxGateway(ctx, opts.installNginxGatewayMode == nginxGatewayInstallModeAuto, mirror, opts.gatewayCRDURL, opts.skipGatewayCRDs)
 		if err != nil {
 			fmt.Println(" ✗")
 			return err
@@ -929,18 +862,18 @@ func performDeploy(
 	}
 
 	// Step: Ensure cert-manager
-	if installCertManagerMode != certManagerInstallModeFalse {
+	if opts.installCertManagerMode != certManagerInstallModeFalse {
 		fmt.Printf("[%d/%d] Ensuring cert-manager...", currentStep, totalSteps)
 		start := time.Now()
 
-		switch installCertManagerMode {
+		switch opts.installCertManagerMode {
 		case certManagerInstallModeAuto:
-			if err := operator.InstallCertManager(ctx, enableGatewayAPI, true, mirror); err != nil {
+			if err := operator.InstallCertManager(ctx, opts.enableGatewayAPI, true, mirror); err != nil {
 				fmt.Println(" ✗")
 				return err
 			}
 		case certManagerInstallModeTrue:
-			if err := operator.InstallCertManager(ctx, enableGatewayAPI, false, mirror); err != nil {
+			if err := operator.InstallCertManager(ctx, opts.enableGatewayAPI, false, mirror); err != nil {
 				fmt.Println(" ✗")
 				return err
 			}
@@ -948,12 +881,12 @@ func performDeploy(
 			// Skip installation and only verify cert-manager readiness below.
 		default:
 			fmt.Println(" ✗")
-			return fmt.Errorf("invalid --install-cert-manager value %q (expected: auto, true, false)", installCertManagerMode)
+			return fmt.Errorf("invalid --install-cert-manager value %q (expected: auto, true, false)", opts.installCertManagerMode)
 		}
 
 		if err := operator.WaitForCertManager(ctx, 5*time.Minute); err != nil {
 			fmt.Println(" ✗")
-			if installCertManagerMode == certManagerInstallModeFalse {
+			if opts.installCertManagerMode == certManagerInstallModeFalse {
 				return fmt.Errorf("cert-manager is not ready and installation is disabled (--install-cert-manager=false): %w", err)
 			}
 			return err
@@ -965,7 +898,7 @@ func performDeploy(
 
 	// ksmOwned is seeded from the marker so a prior install's ownership survives re-runs;
 	// a customer's own KSM is never marked, so never owned.
-	ksmOwned, err := kubectl.HasDeploymentMarker(ctx, operatorNamespace, "kube-state-metrics")
+	ksmOwned, err := kubectl.HasDeploymentMarker(ctx, chart.Namespace, "kube-state-metrics")
 	if err != nil {
 		return err
 	}
@@ -974,14 +907,14 @@ func performDeploy(
 		start := time.Now()
 
 		var installed bool
-		switch installKubeStateMetricsMode {
+		switch opts.installKubeStateMetricsMode {
 		case operator.KubeStateMetricsInstallModeAuto:
-			installed, err = operator.InstallKubeStateMetrics(ctx, true, mirror, openshift)
+			installed, err = operator.InstallKubeStateMetrics(ctx, true, mirror, chart.OpenShift)
 		case operator.KubeStateMetricsInstallModeTrue:
-			installed, err = operator.InstallKubeStateMetrics(ctx, false, mirror, openshift)
+			installed, err = operator.InstallKubeStateMetrics(ctx, false, mirror, chart.OpenShift)
 		default:
 			fmt.Println(" ✗")
-			return fmt.Errorf("invalid --install-kube-state-metrics value %q (expected: auto, true, false)", installKubeStateMetricsMode)
+			return fmt.Errorf("invalid --install-kube-state-metrics value %q (expected: auto, true, false)", opts.installKubeStateMetricsMode)
 		}
 		if err != nil {
 			fmt.Println(" ✗")
@@ -1007,33 +940,33 @@ func performDeploy(
 		}
 		// Release ownership right away so a later step failing can't leave the marker
 		// claiming a KSM we already uninstalled.
-		if err := kubectl.DeleteDeploymentMarker(ctx, operatorNamespace, "kube-state-metrics"); err != nil {
+		if err := kubectl.DeleteDeploymentMarker(ctx, chart.Namespace, "kube-state-metrics"); err != nil {
 			fmt.Println(" ✗")
 			return err
 		}
 		ksmOwned = false
 		fmt.Println(" ✓")
-	} else if telemetryConfig.Mode == telemetry.ModeFull {
+	} else if chart.Telemetry.Mode == telemetry.ModeFull {
 		// full telemetry but KSM disabled: warn that kube_* metrics won't be collected.
 		fmt.Println("→ Skipping kube-state-metrics (--install-kube-state-metrics=false); kube_* metrics won't be collected")
 	}
 
 	// Step: Create infra-operators wandbNamespace
-	if err := operator.CreateNamespace(ctx, operatorNamespace); err != nil {
+	if err := operator.CreateNamespace(ctx, chart.Namespace); err != nil {
 		return err
 	}
 
 	// Mark KSM before the operator install (which can fail on the webhook race), so a
 	// crash can't strand a wsm-installed KSM unmarked and thus unremovable later.
 	if ksmOwned {
-		if err := kubectl.AddDeploymentMarker(ctx, operatorNamespace, "kube-state-metrics"); err != nil {
+		if err := kubectl.AddDeploymentMarker(ctx, chart.Namespace, "kube-state-metrics"); err != nil {
 			return err
 		}
 	}
 
 	// Fail fast on an arch the operator image can't run on, before we start the
 	// (long) operator install only to watch its crd-installer SIGSEGV.
-	if err := checkOperatorArch(ctx, operatorChartVersion, allowUnsupportedArch); err != nil {
+	if err := checkOperatorArch(ctx, chart.ChartVersion, opts.allowUnsupportedArch); err != nil {
 		return err
 	}
 
@@ -1041,7 +974,7 @@ func performDeploy(
 	fmt.Printf("[%d/%d] Deploying Required operators...", currentStep, totalSteps)
 	start := time.Now()
 
-	if err := operator.DeployOperator(ctx, operatorNamespace, operatorChartVersion, mirror, telemetryConfig, wandbNamespace, openshift, watchtowerEnableSecretWrites, watchtowerEnableDBAdmin, operatorInstallTimeout, operatorPullPolicy, imagePullSecrets); err != nil {
+	if err := chart.Deploy(ctx); err != nil {
 		fmt.Println(" ✗")
 		return err
 	}
@@ -1050,17 +983,17 @@ func performDeploy(
 	// operator so its in-cluster server-manifest fetch trusts the registry. Done
 	// before WaitForOperator so the wait observes the rolled (CA-trusting) pod.
 	if mirror != nil && mirror.CAFile != "" {
-		if err := operator.InjectRegistryCAIntoOperator(ctx, operatorNamespace, mirror.CAFile); err != nil {
+		if err := operator.InjectRegistryCAIntoOperator(ctx, chart.Namespace, mirror.CAFile); err != nil {
 			fmt.Println(" ✗")
 			return err
 		}
 	}
 
 	operatorReadinessTimeout := 5 * time.Minute
-	if operatorInstallTimeout > 0 {
-		operatorReadinessTimeout = operatorInstallTimeout
+	if chart.InstallTimeout > 0 {
+		operatorReadinessTimeout = chart.InstallTimeout
 	}
-	if err := operator.WaitForOperator(ctx, operatorNamespace, operatorReadinessTimeout); err != nil {
+	if err := operator.WaitForOperator(ctx, chart.Namespace, operatorReadinessTimeout); err != nil {
 		fmt.Println(" ✗")
 		return err
 	}
@@ -1076,7 +1009,7 @@ func performDeploy(
 		markers = append(markers, "kube-state-metrics")
 	}
 	for _, component := range markers {
-		if err := kubectl.AddDeploymentMarker(ctx, operatorNamespace, component); err != nil {
+		if err := kubectl.AddDeploymentMarker(ctx, chart.Namespace, component); err != nil {
 			fmt.Println(" ✗")
 			return err
 		}

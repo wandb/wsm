@@ -512,11 +512,14 @@ func TestExecuteChecksRejectsMissingDefaultBeforeSelectionCheck(t *testing.T) {
 
 func TestRequiringConfirmation(t *testing.T) {
 	var ran []string
-	create := fakeCheck("createsPods", operatorPreflight.TypeConnection, &ran, operatorPreflight.ReqReadWrite, operatorPreflight.ReqResourceCreate)
+	create := fakeCheck("createsPods", operatorPreflight.TypeConnection, &ran, operatorPreflight.ReqResourceCreate)
+	write := fakeCheck("writesObjects", operatorPreflight.TypeConnection, &ran, operatorPreflight.ReqReadWrite)
 	plan := []PlannedRun{
 		{Check: fakeCheck("readOnly", operatorPreflight.TypeConnection, &ran, operatorPreflight.ReqReadOnly), FieldPath: "spec.a", value: map[string]any{}},
 		{Check: create, FieldPath: "spec.objectStore.default.externalObjectStore", value: map[string]any{}},
 		{Check: create, FieldPath: "spec.objectStore.other.externalObjectStore", value: map[string]any{}},
+		{Check: write, FieldPath: "spec.objectStore.default.externalObjectStore", value: map[string]any{}},
+		{Check: write, FieldPath: "spec.objectStore.other.externalObjectStore", value: map[string]any{}},
 	}
 	cr := &unstructured.Unstructured{Object: map[string]any{}}
 
@@ -528,15 +531,28 @@ func TestRequiringConfirmation(t *testing.T) {
 	if got := RequiringConfirmation(cr, plan, ExecOptions{Offline: true}); len(got) != 1 {
 		t.Errorf("offline: got %v, want one createsPods", got)
 	}
+	writeChecks := RequiringReadWriteConfirmation(cr, plan, ExecOptions{})
+	if len(writeChecks) != 1 || writeChecks[0].Name != "writesObjects" {
+		t.Errorf("readWrite: got %v, want one writesObjects", writeChecks)
+	}
+	// External writes run from the WSM machine and remain eligible offline.
+	if got := RequiringReadWriteConfirmation(cr, plan, ExecOptions{Offline: true}); len(got) != 1 {
+		t.Errorf("offline readWrite: got %v, want one writesObjects", got)
+	}
 
 	// A skipped create check needs no confirmation, and the runnable check beside it still runs.
 	skipped := &unstructured.Unstructured{Object: map[string]any{
 		"metadata": map[string]any{
-			"annotations": map[string]any{operatorPreflight.SkipPreflightsAnnotation: "createsPods"},
+			"annotations": map[string]any{
+				operatorPreflight.SkipPreflightsAnnotation: "createsPods,writesObjects",
+			},
 		},
 	}}
 	if got := RequiringConfirmation(skipped, plan, ExecOptions{}); len(got) != 0 {
 		t.Errorf("skipped: got %v, want none", got)
+	}
+	if got := RequiringReadWriteConfirmation(skipped, plan, ExecOptions{}); len(got) != 0 {
+		t.Errorf("skipped readWrite: got %v, want none", got)
 	}
 	runs := ExecuteChecks(context.Background(), skipped, plan, ExecOptions{})
 	if len(ran) != 1 || ran[0] != "readOnly" {
@@ -932,6 +948,50 @@ func TestExecuteChecksReportsDeclinedResourceCreateChecksSkipped(t *testing.T) {
 	for _, r := range runs {
 		if r.Result.Outcome != operatorPreflight.OutcomeSkipped || !strings.Contains(r.Result.Message, "declined") || !r.SkippedByCaller {
 			t.Errorf("%s = %s %q (SkippedByCaller %v), want skipped as declined", r.Result.Check, r.Result.Outcome, r.Result.Message, r.SkippedByCaller)
+		}
+	}
+}
+
+func TestExecuteChecksReportsDeclinedReadWriteChecksSkipped(t *testing.T) {
+	cr := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps.wandb.com/v2",
+		"kind":       "WeightsAndBiases",
+		"metadata":   map[string]any{"name": "wandb", "namespace": "wandb"},
+		"spec": map[string]any{
+			"objectStore": map[string]any{
+				"default": map[string]any{"externalObjectStore": map[string]any{
+					"provider": map[string]any{"value": "s3"},
+					"bucket":   map[string]any{"value": "wandb"},
+				}},
+			},
+		},
+	}}
+	plan := slices.DeleteFunc(PlanChecks(cr), func(p PlannedRun) bool {
+		return !p.Check.Requires(operatorPreflight.ReqReadWrite)
+	})
+	if len(plan) == 0 {
+		t.Skip("no registered readWrite check matches the CR")
+	}
+	opts := ExecOptions{
+		DeclinedReadWrite: true,
+		Resolve: func(context.Context, v2.ValueOrSecret) (string, error) {
+			t.Fatal("resolver called: a declined readWrite check ran")
+			return "", nil
+		},
+	}
+	if needs := RequiringReadWriteConfirmation(cr, plan, opts); len(needs) != 0 {
+		t.Errorf("RequiringReadWriteConfirmation after declining = %v, want none", needs)
+	}
+
+	runs := ExecuteChecks(context.Background(), cr, plan, opts)
+	if len(runs) != len(plan) {
+		t.Fatalf("got %d results for %d declined runs", len(runs), len(plan))
+	}
+	for _, r := range runs {
+		if r.Result.Outcome != operatorPreflight.OutcomeSkipped ||
+			!strings.Contains(r.Result.Message, "declined") || !r.SkippedByCaller {
+			t.Errorf("%s = %s %q (SkippedByCaller %v), want skipped as declined",
+				r.Result.Check, r.Result.Outcome, r.Result.Message, r.SkippedByCaller)
 		}
 	}
 }

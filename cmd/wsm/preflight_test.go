@@ -142,6 +142,12 @@ func TestPreflightCommandHasOperatorNamespaceFlag(t *testing.T) {
 	}
 }
 
+func TestPreflightCommandConfirmsObjectStoreWritesInsteadOfExposingAFlag(t *testing.T) {
+	if flag := PreflightCmd().Flags().Lookup("object-store-write-probe"); flag != nil {
+		t.Fatalf("preflight command still exposes --object-store-write-probe: %#v", flag)
+	}
+}
+
 func TestPreflightCommandsHaveLegacyTakeoverAcknowledgementFlag(t *testing.T) {
 	for name, cmd := range map[string]*cobra.Command{
 		"preflight":  PreflightCmd(),

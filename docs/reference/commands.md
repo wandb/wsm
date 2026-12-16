@@ -992,7 +992,6 @@ Access is one or more of `readOnly`, `readWrite` and `resourceCreate`. The check
 | `--operator-chart-plain-http` | `false` | Use plain HTTP for the operator chart lookup only, for a local mirror populated with `wsm registry mirror --plain-http`. The server-manifest registry keeps HTTPS. |
 | `--operator-namespace` | `wandb-operators` | Namespace of the installed `wandb-operator` Helm release. `helmApplyModeCheck` compares its stored apply method with how wsm upgrades it. |
 | `--acknowledge-legacy-takeover` | `false` | Acknowledge that an existing `apps.wandb.com/v1` CR is converted and taken over immediately when the v2 operator is installed. Without it, `legacyCRTakeoverCheck` fails when a v1 CR is found. |
-| `--object-store-write-probe` | `false` | Opt external object-store checks into a write/read/delete probe. |
 | `--moco-enabled` | `true` | Effective `moco.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
 | `--redis-operator-enabled` | `true` | Effective `redis-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
 | `--seaweedfs-operator-enabled` | `true` | Effective `seaweedfs-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
@@ -1000,8 +999,7 @@ Access is one or more of `readOnly`, `readWrite` and `resourceCreate`. The check
 
 #### What happens when you run it
 
-1. **Confirmation.** If any check that will actually run needs `resourceCreate` access, `wsm` lists those checks once and asks `Run them?`. Declining reports those checks as `SKIPPED`, counted in the summary, while the remaining checks continue. Checks skipped by
-   `--offline` or by the `skipPreflights` annotation never trigger the prompt.
+1. **Confirmation.** If any check that will actually run needs `resourceCreate` access, `wsm` lists those checks and asks `Run them?`. It then separately asks before `readWrite` checks write temporary objects to a configured external object store. Declining either prompt reports only that group as `SKIPPED`, counted in the summary, while the remaining checks continue. The external write confirmation is independent of the cluster-resource confirmation because those checks run from the machine executing WSM. Checks skipped by `--offline` or by the `skipPreflights` annotation never trigger their corresponding prompt.
 2. **Results.** Each result prints as `[OUTCOME] <check>`, where the outcome is `PASS`, `FAIL`, `UNKNOWN` (inconclusive, e.g. a referenced Secret cannot be read) or `SKIPPED`.
 3. **Summary.** WSM prints the numbers of passed, skipped and failed checks. `UNKNOWN` is counted as failed because both outcomes make the command exit non-zero. With `--verbose`, actionable warnings, notices, failure explanations and skip reasons appear after the summary, such as workload identity that only W&B pods can verify. Routine success messages and skips you asked for (`--offline`, a declined prompt, `skipPreflights`) remain hidden.
 

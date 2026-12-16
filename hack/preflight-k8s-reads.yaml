@@ -1,0 +1,68 @@
+apiVersion: apps.wandb.com/v2
+kind: WeightsAndBiases
+metadata:
+  name: wandb-preflight
+  namespace: wandb
+  annotations:
+    skipPreflights: "serverManifestCheck,clusterCapacityCheck,externalMysqlCheck,externalMysqlInClusterCheck,managedClickHouseApisCheck"
+spec:
+  retentionPolicy:
+    onDelete: detach
+
+  global:
+    imagePullSecrets:
+      - name: wandb-registry
+    caCertsConfigMap: wandb-ca
+
+  wandb:
+    hostname: https://wandb.example.test
+    version: "0.86.2"
+    features: {}
+    bucketProxy: false
+    serviceAccount:
+      create: false
+      serviceAccountName: wandb-existing
+
+  networking:
+    mode: ingress
+    ingress:
+      managed: false
+      ingressClassName: nginx
+      name: wandb-preflight
+    tls:
+      secretName: wandb-tls
+
+  mysql:
+    default:
+      externalMysql:
+        host:
+          valueFrom:
+            secretKeyRef:
+              name: wandb-preflight-mysql-converted
+              key: host
+        port:
+          value: "3306"
+        database:
+          value: wandb
+        username:
+          value: wandb
+        password:
+          valueFrom:
+            secretKeyRef:
+              name: wandb-preflight-mysql-converted
+              key: password
+
+  clickhouse:
+    default:
+      managedClickhouse:
+        name: wandb-preflight-clickhouse
+        serviceAccount:
+          create: false
+          serviceAccountName: clickhouse-existing
+
+  kafka:
+    managedKafka:
+      name: wandb-preflight-kafka
+      serviceAccount:
+        create: false
+        serviceAccountName: kafka-existing

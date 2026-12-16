@@ -32,13 +32,12 @@ func init() {
 // checks land on `go get`.
 func PreflightCmd() *cobra.Command {
 	var (
-		kubeContext           string
-		namespace             string
-		offline               bool
-		releaseCompatibility  preflightReleaseFlags
-		objectStoreWriteProbe bool
-		optionalComponents    optionalComponentFlags
-		verbose               bool
+		kubeContext          string
+		namespace            string
+		offline              bool
+		releaseCompatibility preflightReleaseFlags
+		optionalComponents   optionalComponentFlags
+		verbose              bool
 	)
 
 	cmd := &cobra.Command{
@@ -52,8 +51,9 @@ func PreflightCmd() *cobra.Command {
 		  outcome and name, followed by a summary. Use --verbose to print actionable warnings,
 		  notices, and failure explanations after the summary.
 
-		  Checks that create resources (resourceCreate) ask for confirmation first; declining
-		  skips those checks and continues with the others. With --offline the cluster is never contacted:
+		  Checks that create resources (resourceCreate) ask for confirmation first. Checks that
+		  write temporary data to an external system (readWrite) ask separately. Declining either
+		  prompt skips only those checks and continues with the others. With --offline the cluster is never contacted:
 		  cluster checks are skipped and Secret-backed values aren't read (checks that need
 		  them report SKIPPED). Static checks and connection checks to external services and
 		  the manifest registry still run from this machine.
@@ -81,7 +81,6 @@ func PreflightCmd() *cobra.Command {
 			if !offline {
 				opts.HelmApplyMode = releaseCompatibility.helmApplyMode()
 			}
-			opts.ObjectStoreWriteProbe = objectStoreWriteProbe
 			opts.OptionalComponents = optionalComponents.config()
 			runs, err := runPreflight(cmd.Context(), cr, opts)
 			if err != nil {
@@ -102,7 +101,6 @@ func PreflightCmd() *cobra.Command {
 	cmd.Flags().StringVar(&namespace, "wandb-namespace", "", "Namespace the CR will be deployed to; overrides metadata.namespace and is where referenced Secrets are read (default: the CR's metadata.namespace)")
 	cmd.Flags().BoolVar(&offline, "offline", false, "Don't contact the cluster: skip cluster checks and don't read Secrets; static and connection checks still run")
 	releaseCompatibility.addFlags(cmd)
-	cmd.Flags().BoolVar(&objectStoreWriteProbe, "object-store-write-probe", false, "Run the optional external object-store write/read/delete probe")
 	optionalComponents.addFlags(cmd)
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Print actionable warnings, notices, and failure explanations after the summary")
 
@@ -242,8 +240,9 @@ func (f optionalComponentFlags) config() *operatorPreflight.OptionalComponentCon
 	}
 }
 
-// runPreflight asks once for all checks that create resources. Declining reports
-// only those checks as skipped; every other check still runs.
+// runPreflight asks separately for checks that create cluster resources and
+// checks that write to external systems. Declining either prompt reports only
+// those checks as skipped; every other check still runs.
 func runPreflight(ctx context.Context, cr *unstructured.Unstructured, opts preflight.ExecOptions) ([]preflight.CheckRun, error) {
 	plan := preflight.PlanChecks(cr)
 
@@ -254,6 +253,19 @@ func runPreflight(ctx context.Context, cr *unstructured.Unstructured, opts prefl
 		}
 		if !confirmOnStdin("Run them? (If no, these will be skipped and all other checks will still run)") {
 			opts.DeclinedResourceCreate = true
+		}
+		fmt.Println()
+	}
+
+	if needs := preflight.RequiringReadWriteConfirmation(cr, plan, opts); len(needs) > 0 {
+		fmt.Println("These checks will write temporary objects to the configured external object store:")
+		for _, c := range needs {
+			fmt.Printf("  %s (%s)\n", c.Name, joinResourceReqs(c.ResourceReqs))
+		}
+		if confirmOnStdin("Run them? (If no, these will be skipped and all other checks will still run)") {
+			opts.ObjectStoreWriteProbe = true
+		} else {
+			opts.DeclinedReadWrite = true
 		}
 		fmt.Println()
 	}

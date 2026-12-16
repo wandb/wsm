@@ -32,7 +32,7 @@ type CheckRun struct {
 	Result    preflight.Result
 	// SkippedByCaller marks a check skipped because the caller asked for it: listed
 	// in skipPreflights, a cluster check under Offline, or a declined resourceCreate
-	// check. Its skip reason tells the user nothing new.
+	// or readWrite check. Its skip reason tells the user nothing new.
 	SkippedByCaller bool
 }
 
@@ -96,8 +96,8 @@ type ExecOptions struct {
 	// IsolationNamespaces is the effective operator --isolation-namespaces
 	// setting. Empty means the operator watches every namespace.
 	IsolationNamespaces []string
-	// ObjectStoreWriteProbe opts external object-store checks into a temporary
-	// write/read/delete cycle. False keeps them read-only.
+	// ObjectStoreWriteProbe records confirmation for external object-store checks
+	// to run a temporary write/read/delete cycle. False keeps them read-only.
 	ObjectStoreWriteProbe bool
 	// Client reads cluster objects for TypeCluster checks and creates probe pods.
 	// Set it to pin the run to one cluster; nil builds one from wsm's kubectl
@@ -116,6 +116,10 @@ type ExecOptions struct {
 	// create resources. They are reported skipped instead of run, so the
 	// summary still counts them.
 	DeclinedResourceCreate bool
+	// DeclinedReadWrite records that the user declined checks that write to an
+	// external system. They are reported skipped instead of falling back to a
+	// read-only form of the same check.
+	DeclinedReadWrite bool
 }
 
 // PlanChecks lists every registered check whose CRField is present in cr without
@@ -146,11 +150,33 @@ func NeedsConfirmation(c preflight.Check) bool {
 // RequiringConfirmation returns the distinct checks in plan that would run under
 // opts and need confirmation, in plan order.
 func RequiringConfirmation(cr *unstructured.Unstructured, plan []PlannedRun, opts ExecOptions) []preflight.Check {
+	return requiringConfirmation(cr, plan, opts, NeedsConfirmation)
+}
+
+// RequiringReadWriteConfirmation returns the distinct checks in plan that
+// write to external systems and still need confirmation.
+func RequiringReadWriteConfirmation(
+	cr *unstructured.Unstructured,
+	plan []PlannedRun,
+	opts ExecOptions,
+) []preflight.Check {
+	return requiringConfirmation(cr, plan, opts, func(c preflight.Check) bool {
+		return c.Requires(preflight.ReqReadWrite)
+	})
+}
+
+func requiringConfirmation(
+	cr *unstructured.Unstructured,
+	plan []PlannedRun,
+	opts ExecOptions,
+	requiresConfirmation func(preflight.Check) bool,
+) []preflight.Check {
 	skip := skipList(cr)
 	seen := map[string]bool{}
 	var out []preflight.Check
 	for _, p := range plan {
-		if seen[p.Check.Name] || skip[p.Check.Name] || !willRun(p.Check, opts) || !NeedsConfirmation(p.Check) {
+		if seen[p.Check.Name] || skip[p.Check.Name] || !willRun(p.Check, opts) ||
+			!requiresConfirmation(p.Check) {
 			continue
 		}
 		seen[p.Check.Name] = true
@@ -170,6 +196,8 @@ func notRunReason(c preflight.Check, opts ExecOptions) string {
 		return fmt.Sprintf("%s check not run offline", c.Type)
 	case opts.DeclinedResourceCreate && NeedsConfirmation(c):
 		return "not run: creating resources in the cluster was declined"
+	case opts.DeclinedReadWrite && c.Requires(preflight.ReqReadWrite):
+		return "not run: writing temporary data to the configured external system was declined"
 	}
 	return ""
 }

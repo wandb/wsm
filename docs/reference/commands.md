@@ -238,12 +238,12 @@ wsm deploy-v2 wandb deploy [flags]
 | `--slack-client-id` | — | Slack client ID. Client ID and secret must both be present after merging flags with `--cr-file` (`spec.wandb.notifications.slack.clientId`) |
 | `--slack-client-secret` | — | Slack client secret as `<secret-name>:<key>` (`spec.wandb.notifications.slack.clientSecret`). May complete Slack settings supplied by `--cr-file` |
 | `--cr-set` | — | Set an arbitrary CR field as `<path>=<value>`, e.g. `spec.wandb.version=0.85.1`; repeatable. Values are YAML-typed (`3`→number, `true`→bool, `[a,b]`→list). Overrides the built-in template, `--cr-file`, and the typed flags above (see note below) |
-| `--gateway-class` | `nginx` | Gateway class name (selects Gateway API mode; the default). Mutually exclusive with `--ingress-class` |
+| `--gateway-class` | `nginx` | Gateway class for fresh deployments. A managed Gateway cannot retain an external `gatewayRef` after `--cr-set` overrides. Omit to preserve file routing or use `--gateway-class=""` to suppress the default Gateway. Mutually exclusive with `--ingress-class` |
 | `--ingress-class` | — | Ingress class name (selects Ingress mode). Takes precedence over the default `--gateway-class`; setting both explicitly is an error |
 | `--ingress-name` | — | Override the generated Ingress resource name (defaults to the CR name) |
-| `--create-ca` | `true` | Create a self-signed CA issuer for TLS |
+| `--create-ca` | `true` | Generate a CA for managed HTTPS when no TLS configuration is supplied. Existing TLS Secrets and issuers are preserved. |
 | `--issuer-name` | — | cert-manager Issuer name for TLS (requires `--create-ca=false`) |
-| `--create-aws-ingress-class` | `false` | Create an AWS ALB IngressClass (requires `--ingress-class`) |
+| `--create-aws-ingress-class` | `false` | Create an AWS ALB IngressClass using the final Ingress class from `--ingress-class`, `--cr-file` or `--cr-set` |
 | `--create-aws-storage-class` | `false` | Create a default AWS `gp3` StorageClass |
 | `--add-ingress-annotations` | `false` | Add AWS load-balancer annotations to the managed Gateway (**Gateway API mode only**; ignored in Ingress mode) |
 | `--observability-mode` | unset | Telemetry mode: `off`, `full` (in-cluster Victoria Metrics stack **+ local Grafana**), or `forward` (Victoria stack + forward OTLP externally). On this command it toggles per-service telemetry on the CR (unset keeps the operator default, enabled; `off` disables it); the chart-level `--observability-otel-*` / `--observability-forward-*` knobs live on [`wsm deploy-v2 operator`](#wsm-deploy-v2-operator). |

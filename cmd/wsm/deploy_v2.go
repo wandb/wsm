@@ -112,7 +112,7 @@ func addWandbCRFlags(cmd *cobra.Command) {
 	fs := cmd.Flags()
 	fs.String("cr-file", "", "Path to WeightsAndBiases CR YAML (uses built-in default if not provided)")
 	fs.Bool("create-ca", true, "Create a self-signed CA certificate for the W&B instance")
-	fs.Bool("create-aws-ingress-class", false, "Create an AWS Ingress Class for the W&B instance (requires --ingress-class to be set)")
+	fs.Bool("create-aws-ingress-class", false, "Create an AWS Ingress Class for the W&B instance (requires an Ingress class from flags or the instance configuration)")
 	fs.Bool("create-aws-storage-class", false, "Create a Storage class for the W&B instance")
 	fs.String("ingress-class", "", "Enable Ingress support with the specified ingress class")
 	fs.String("ingress-name", "", "Override the generated Ingress resource name (defaults to the CR name)")
@@ -329,14 +329,11 @@ func wandbCreateCmd() *cobra.Command {
 		Long:  `Deploy a W&B instance with specified versions and configuration`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			f := wandbCRFlagsFrom(cmd)
-			createAwsIngressClass, _ := cmd.Flags().GetBool("create-aws-ingress-class")
-			createAwsStorageClass, _ := cmd.Flags().GetBool("create-aws-storage-class")
-
 			obj, err := prepareInstance(cmd, f, true)
 			if err != nil {
 				return err
 			}
-			return deployWandbCR(cmd.Context(), f.createCA, createAwsStorageClass, createAwsIngressClass, f.ingressClass, obj)
+			return deployWandbCR(cmd.Context(), obj)
 		},
 	}
 
@@ -379,8 +376,6 @@ flags also configure the operator install itself.`,
 			opts.installNginxGatewayMode = strings.ToLower(strings.TrimSpace(opts.installNginxGatewayMode))
 			opts.installCertManagerMode = strings.ToLower(strings.TrimSpace(opts.installCertManagerMode))
 			opts.installKubeStateMetricsMode = strings.ToLower(strings.TrimSpace(opts.installKubeStateMetricsMode))
-			createAwsIngressClass, _ := cmd.Flags().GetBool("create-aws-ingress-class")
-			createAwsStorageClass, _ := cmd.Flags().GetBool("create-aws-storage-class")
 			telemetryConfig := telemetryConfigFrom(cmd)
 			if err := validateKubeStateMetricsInstallMode(opts.installKubeStateMetricsMode); err != nil {
 				return err
@@ -420,7 +415,7 @@ flags also configure the operator install itself.`,
 				}
 			}
 			deployStart := time.Now()
-			if err := performDeploy(cmd, opts, f.createCA, createAwsStorageClass, createAwsIngressClass, f.ingressClass, obj); err != nil {
+			if err := performDeploy(cmd, opts, obj); err != nil {
 				fmt.Printf("\n✗ Operator install failed: %v\n", err)
 				return err
 			}
@@ -719,7 +714,7 @@ func checkOperatorArch(ctx context.Context, operatorImageTag string, allowUnsupp
 	return fmt.Errorf("%s\n  Pass --allow-unsupported-arch to override (only if you know your operator image is multi-arch)", msg)
 }
 
-func performDeploy(cmd *cobra.Command, opts deployOptions, createCA, createAwsStorageClass, createAwsIngressClass bool, ingressClass string, obj *unstructured.Unstructured) error {
+func performDeploy(cmd *cobra.Command, opts deployOptions, obj *preparedInstance) error {
 	ctx := cmd.Context()
 	chart := &opts.chart
 	mirror := chart.Mirror
@@ -960,7 +955,7 @@ func performDeploy(cmd *cobra.Command, opts deployOptions, createCA, createAwsSt
 		fmt.Printf("[%d/%d] Creating W&B instance...", currentStep, totalSteps)
 		start = time.Now()
 
-		err := deployWandbCR(ctx, createCA, createAwsStorageClass, createAwsIngressClass, ingressClass, obj)
+		err := deployWandbCR(ctx, obj)
 		if err != nil {
 			return err
 		}
@@ -1009,38 +1004,38 @@ func destroyWandbCR(ctx context.Context, name string, namespace string) error {
 	return nil
 }
 
-func deployWandbCR(ctx context.Context, createCA bool, createAwsStorageClass, createAwsIngressClass bool, ingressClass string, obj *unstructured.Unstructured) error {
+func deployWandbCR(ctx context.Context, obj *preparedInstance) error {
 	if err := operator.CreateNamespace(ctx, obj.GetNamespace()); err != nil {
 		return err
 	}
 
-	if createCA {
+	if obj.createCA {
 		err := createCAIssuer(ctx, obj.GetName(), obj.GetNamespace())
 		if err != nil {
 			return fmt.Errorf("failed to create CA issuer: %w", err)
 		}
 	}
 
-	if createAwsIngressClass {
-		err := createDefaultAwsIngressClass(ctx, ingressClass)
+	if obj.awsIngressClass != "" {
+		err := createDefaultAwsIngressClass(ctx, obj.awsIngressClass)
 		if err != nil {
 			return fmt.Errorf("failed to create AWS ingress class: %w", err)
 		}
 	}
 
-	if createAwsStorageClass {
+	if obj.createAWSStorageClass {
 		err := createDefaultAwsStorageClass(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to create AWS storage class: %w", err)
 		}
 	}
 
-	if err := operator.ApplyPreparedCR(ctx, obj); err != nil {
+	if err := operator.ApplyPreparedCR(ctx, obj.Unstructured); err != nil {
 		fmt.Println(" ✗")
 		return err
 	}
 
-	if err := kubectl.CreateDeploymentMarker(ctx, "", obj.GetNamespace(), "wandb-cr"); err != nil {
+	if err := kubectl.AddDeploymentMarker(ctx, obj.GetNamespace(), "wandb-cr"); err != nil {
 		fmt.Println(" ✗")
 		return err
 	}
@@ -1450,9 +1445,16 @@ func validateWandbVersion(version string) error {
 	return serverversion.CheckFloor(version, minWandbVersion)
 }
 
+type preparedInstance struct {
+	*unstructured.Unstructured
+	createCA              bool
+	awsIngressClass       string
+	createAWSStorageClass bool
+}
+
 // prepareInstance handles both deployment paths. Even without a CR the chart
 // can consume the shared pull secrets.
-func prepareInstance(cmd *cobra.Command, f wandbCRFlags, include bool) (*unstructured.Unstructured, error) {
+func prepareInstance(cmd *cobra.Command, f wandbCRFlags, include bool) (*preparedInstance, error) {
 	if err := validateObservabilityMode(f.telemetryMode); err != nil {
 		return nil, err
 	}
@@ -1469,10 +1471,6 @@ func prepareInstance(cmd *cobra.Command, f wandbCRFlags, include bool) (*unstruc
 		}
 	}
 	if err := validateNetworkingFlags(cmd.Flags().Changed("gateway-class"), f.gatewayClass, f.ingressClass); err != nil {
-		return nil, err
-	}
-	awsIngress, _ := cmd.Flags().GetBool("create-aws-ingress-class")
-	if err := validateCRFlagDependencies(f, awsIngress); err != nil {
 		return nil, err
 	}
 	obj, err := resolveInstance(cmd, f)
@@ -1493,6 +1491,24 @@ func prepareInstance(cmd *cobra.Command, f wandbCRFlags, include bool) (*unstruc
 	if cr.Spec.ObjectStore[v2.DefaultInstanceName].ExternalObjectStore == nil && !cr.Spec.Wandb.BucketProxy && f.bucketProxy != nil {
 		fmt.Fprintln(os.Stderr, "Warning: the operator enables bucket proxy for managed default storage")
 	}
+	instance := &preparedInstance{Unstructured: obj}
+	// The file or --cr-set can replace the ingress class after flag parsing.
+	f.ingressClass = ""
+	if ingress := cr.Spec.Networking.Ingress; ingress != nil {
+		f.ingressClass = *ingress.IngressClassName
+	}
+	awsIngress, _ := cmd.Flags().GetBool("create-aws-ingress-class")
+	if err := validateCRFlagDependencies(f, awsIngress); err != nil {
+		return nil, err
+	}
+	if awsIngress {
+		instance.awsIngressClass = f.ingressClass
+	}
+	instance.createAWSStorageClass, _ = cmd.Flags().GetBool("create-aws-storage-class")
+	if err := resolveTLS(cmd, instance, f, &cr.Spec.Networking, cr.Spec.Wandb.Hostname); err != nil {
+		return nil, err
+	}
+
 	wandb := cr.Spec.Wandb
 	if err := unstructured.SetNestedField(obj.Object, wandb.Version, "spec", "wandb", "version"); err != nil {
 		return nil, err
@@ -1507,7 +1523,7 @@ func prepareInstance(cmd *cobra.Command, f wandbCRFlags, include bool) (*unstruc
 			return nil, err
 		}
 	}
-	return obj, nil
+	return instance, nil
 }
 
 func resolveInstance(cmd *cobra.Command, f wandbCRFlags) (*unstructured.Unstructured, error) {
@@ -1516,12 +1532,20 @@ func resolveInstance(cmd *cobra.Command, f wandbCRFlags) (*unstructured.Unstruct
 		return nil, err
 	}
 	wandbCR := operator.DefaultWandbCR()
+	modeSet := false
 	if f.crFile != "" {
-		wandbCR, err = readCRFile(f.crFile)
+		wandbCR, modeSet, err = readCRFile(f.crFile)
 		if err != nil {
 			return nil, err
 		}
 	}
+	for _, override := range overrides {
+		switch strings.Join(override.Path, ".") {
+		case "spec", "spec.networking", "spec.networking.mode":
+			modeSet = true
+		}
+	}
+	configureRouting(cmd, f, &wandbCR.Spec.Networking, modeSet)
 	if err := processWandbCR(cmd, f, wandbCR); err != nil {
 		return nil, err
 	}
@@ -1549,6 +1573,9 @@ func validateInstance(cr *v2.WeightsAndBiases, f wandbCRFlags) error {
 	s := &cr.Spec
 	if strings.TrimSpace(s.Wandb.Hostname) == "" {
 		return errors.New("spec.wandb.hostname is required")
+	}
+	if err := validateRouting(&s.Networking); err != nil {
+		return err
 	}
 	if err := validateSize(string(s.Size)); err != nil {
 		return err
@@ -1629,6 +1656,133 @@ func validateManagedServices(cr *v2.WeightsAndBiases, f wandbCRFlags) error {
 		return errors.New("managed storage size and copies cannot be applied to an external object store")
 	}
 	return nil
+}
+
+func validateRouting(n *v2.NetworkingSpec) error {
+	switch n.Mode {
+	case v2.NetworkingModeNone:
+		if n.Ingress != nil || n.GatewayAPI != nil {
+			return errors.New("set spec.networking.mode to ingress or gateway, or remove the routing block to disable routing")
+		}
+	case v2.NetworkingModeIngress:
+		if n.GatewayAPI != nil || n.Ingress == nil || n.Ingress.IngressClassName == nil || strings.TrimSpace(*n.Ingress.IngressClassName) == "" {
+			return errors.New("ingress mode requires ingressClassName and no gatewayAPI")
+		}
+	case v2.NetworkingModeGatewayAPI:
+		if n.Ingress != nil || n.GatewayAPI == nil {
+			return errors.New("gateway mode requires gatewayAPI and no ingress")
+		}
+		g := n.GatewayAPI.Gateway
+		if g.Managed && (g.GatewayRef != nil || g.GatewayClassName == nil || *g.GatewayClassName == "") {
+			return errors.New("managed Gateway requires gatewayClassName and no gatewayRef")
+		}
+		if !g.Managed && (g.GatewayRef == nil || g.GatewayRef.Name == "") {
+			return errors.New("external Gateway requires gatewayRef.name")
+		}
+		selector := n.GatewayAPI.ListenerName
+		if selector != nil && strings.TrimSpace(*selector) == "" {
+			return errors.New("gatewayAPI.listenerName cannot be empty")
+		}
+		if g.Managed && len(g.Listeners) > 0 && selector != nil {
+			for _, listener := range g.Listeners {
+				if listener.Name == *selector {
+					return nil
+				}
+			}
+			return errors.New("gatewayAPI.listenerName does not match a configured listener")
+		}
+	default:
+		return errors.New("networking mode must be gateway, ingress or empty")
+	}
+	return nil
+}
+
+// A default class must not replace a routing choice from the file.
+func configureRouting(cmd *cobra.Command, f wandbCRFlags, n *v2.NetworkingSpec, modeSet bool) {
+	explicit := cmd.Flags().Changed("gateway-class")
+	switch {
+	case f.ingressClass != "":
+		n.Mode, n.GatewayAPI = v2.NetworkingModeIngress, nil
+		if n.Ingress == nil {
+			n.Ingress = &v2.IngressConfig{}
+		}
+		n.Ingress.IngressClassName = &f.ingressClass
+	case explicit && f.gatewayClass == "":
+		// Suppress the default Gateway without removing file-supplied routes.
+	case explicit || (!modeSet && n.Ingress == nil && n.GatewayAPI == nil):
+		// Keep any gatewayRef until --cr-set has had a chance to replace it.
+		// Validate the managed Gateway against the final configuration.
+		n.Mode, n.Ingress = v2.NetworkingModeGatewayAPI, nil
+		if n.GatewayAPI == nil {
+			n.GatewayAPI = &v2.GatewayAPIConfig{}
+		}
+		n.GatewayAPI.Gateway.Managed = true
+		n.GatewayAPI.Gateway.GatewayClassName = &f.gatewayClass
+	}
+	if n.Ingress != nil && cmd.Flags().Changed("ingress-name") {
+		n.Ingress.Name = f.ingressName
+	}
+	if f.addIngressAnnotations {
+		if n.GatewayAPI == nil || !n.GatewayAPI.Gateway.Managed {
+			fmt.Fprintln(os.Stderr, "Warning: --add-ingress-annotations applies only to managed Gateways")
+			return
+		}
+		gw := &n.GatewayAPI.Gateway
+		if gw.InfrastructureAnnotations == nil {
+			gw.InfrastructureAnnotations = map[string]string{}
+		}
+		gw.InfrastructureAnnotations["service.beta.kubernetes.io/aws-load-balancer-scheme"] = "internet-facing"
+	}
+}
+
+// Decide whether to provision an issuer only after --cr-set has been applied.
+func resolveTLS(cmd *cobra.Command, obj *preparedInstance, f wandbCRFlags, n *v2.NetworkingSpec, hostname string) error {
+	managed := false
+	needsTLS := strings.HasPrefix(hostname, "https://")
+	switch n.Mode {
+	case v2.NetworkingModeIngress:
+		managed = n.Ingress.Managed == nil || *n.Ingress.Managed
+	case v2.NetworkingModeGatewayAPI:
+		g := n.GatewayAPI.Gateway
+		managed = g.Managed
+		if managed && len(g.Listeners) > 0 {
+			needsTLS = false
+			for _, l := range g.Listeners {
+				if l.Protocol == "HTTPS" && (l.TLS == nil || (l.TLS.CertificateRef == nil && len(l.TLS.Options) == 0)) {
+					needsTLS = true
+					break
+				}
+			}
+		}
+	}
+	if !needsTLS {
+		return nil
+	}
+	explicitCA := f.createCA && cmd.Flags().Changed("create-ca")
+	if !managed || n.TLS != nil {
+		if explicitCA || f.issuerName != "" {
+			return errors.New("explicit certificate creation or issuer conflicts with existing TLS or externally managed routing")
+		}
+		if managed && n.TLS != nil && n.TLS.SecretName == "" {
+			if n.TLS.CertManager == nil || (n.TLS.CertManager.Issuer == "" && n.TLS.CertManager.ClusterIssuer == "") {
+				return errors.New("HTTPS requires a TLS Secret or an issuer")
+			}
+			return unstructured.SetNestedField(obj.Object, obj.GetName()+"-tls-secret", "spec", "networking", "tls", "secretName")
+		}
+		return nil
+	}
+	issuer := f.issuerName
+	if f.createCA {
+		obj.createCA = true
+		issuer = obj.GetName() + "-ca-issuer"
+	}
+	if issuer == "" {
+		return errors.New("HTTPS requires a TLS Secret, --issuer-name or --create-ca")
+	}
+	return unstructured.SetNestedMap(obj.Object, map[string]any{
+		"secretName":  obj.GetName() + "-tls-secret",
+		"certManager": map[string]any{"issuer": issuer},
+	}, "spec", "networking", "tls")
 }
 
 func applyStorageFlags(spec *v2.WeightsAndBiasesSpec, f wandbCRFlags) {
@@ -1803,58 +1957,6 @@ func processWandbCR(cmd *cobra.Command, f wandbCRFlags, wandbCR *v2.WeightsAndBi
 		}
 	}
 
-	// --ingress-class and --gateway-class select mutually exclusive networking
-	// modes. --gateway-class has a non-empty default ("nginx"), so an explicit
-	// --ingress-class must take precedence and suppress the Gateway API config.
-	if f.ingressClass != "" {
-		wandbCR.Spec.Networking.Mode = v2.NetworkingModeIngress
-		wandbCR.Spec.Networking.Ingress = &v2.IngressConfig{
-			IngressClassName: &f.ingressClass,
-			Name:             f.ingressName,
-		}
-	} else if f.gatewayClass != "" {
-		wandbCR.Spec.Networking.Mode = v2.NetworkingModeGatewayAPI
-		wandbCR.Spec.Networking.GatewayAPI = &v2.GatewayAPIConfig{
-			Gateway: v2.GatewayConfig{
-				Managed:          true,
-				GatewayClassName: &f.gatewayClass,
-			},
-		}
-	}
-
-	if f.addIngressAnnotations {
-		// InfrastructureAnnotations exist only on the managed Gateway; the CR's
-		// IngressConfig has no annotations field. Apply them in Gateway API mode
-		// and no-op otherwise to avoid a nil dereference.
-		if wandbCR.Spec.Networking.GatewayAPI != nil {
-			wandbCR.Spec.Networking.GatewayAPI.Gateway.InfrastructureAnnotations = map[string]string{
-				"service.beta.kubernetes.io/aws-load-balancer-scheme": "internet-facing",
-			}
-		} else {
-			fmt.Println("⚠ --add-ingress-annotations applies only to Gateway API mode; ignoring in Ingress mode")
-		}
-	}
-
-	if strings.HasPrefix(wandbCR.Spec.Wandb.Hostname, "https") {
-		if f.createCA {
-			wandbCR.Spec.Networking.TLS = &v2.TLSConfig{
-				SecretName: f.wandbName + "-tls-secret",
-				CertManager: &v2.CertManagerConfig{
-					Issuer: f.wandbName + "-ca-issuer",
-				},
-			}
-		} else if f.issuerName != "" {
-			wandbCR.Spec.Networking.TLS = &v2.TLSConfig{
-				SecretName: f.wandbName + "-tls-secret",
-				CertManager: &v2.CertManagerConfig{
-					Issuer: f.issuerName,
-				},
-			}
-		} else {
-			return fmt.Errorf("cannot specify TLS without a CA or issuer")
-		}
-	}
-
 	applyStorageFlags(&wandbCR.Spec, f)
 
 	// Only an explicit mode overrides telemetry on existing managed defaults.
@@ -1949,22 +2051,23 @@ func parseSecretKeyRef(value, flag string) (corev1.SecretKeySelector, error) {
 	}, nil
 }
 
-func readCRFile(crPath string) (*v2.WeightsAndBiases, error) {
+func readCRFile(crPath string) (*v2.WeightsAndBiases, bool, error) {
 	crData, err := os.ReadFile(crPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read CR file: %w", err)
+		return nil, false, fmt.Errorf("failed to read CR file: %w", err)
 	}
 	cr := &v2.WeightsAndBiases{}
 	// Strict surfaces unknown/misspelled keys as errors instead of dropping them
 	if err := sigsyaml.UnmarshalStrict(crData, cr); err != nil {
-		return nil, fmt.Errorf("failed to parse CR YAML from %s: %w", crPath, err)
+		return nil, false, fmt.Errorf("failed to parse CR YAML from %s: %w", crPath, err)
 	}
 	var raw map[string]interface{}
 	if err := sigsyaml.Unmarshal(crData, &raw); err != nil {
-		return nil, fmt.Errorf("failed to parse CR YAML from %s: %w", crPath, err)
+		return nil, false, fmt.Errorf("failed to parse CR YAML from %s: %w", crPath, err)
 	}
 	telemetry.DefaultOmittedEnabled(cr, raw)
-	return cr, nil
+	_, modeSet, _ := unstructured.NestedFieldNoCopy(raw, "spec", "networking", "mode")
+	return cr, modeSet, nil
 }
 
 // ClusterCmd returns the cluster command with subcommands

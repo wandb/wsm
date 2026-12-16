@@ -76,7 +76,7 @@ func validateNetworkingFlags(gatewayClassChanged bool, gatewayClass, ingressClas
 // flag values, so Cobra's MarkFlags* helpers (see addWandbCRFlags) can't express them.
 func validateCRFlagDependencies(f wandbCRFlags, createAwsIngressClass bool) error {
 	if createAwsIngressClass && f.ingressClass == "" {
-		return fmt.Errorf("--create-aws-ingress-class requires --ingress-class")
+		return fmt.Errorf("--create-aws-ingress-class requires an Ingress class from --ingress-class, --cr-file or --cr-set")
 	}
 	if f.issuerName != "" && f.createCA {
 		return fmt.Errorf("--issuer-name requires --create-ca=false (with the default --create-ca=true, wsm creates its own CA issuer and ignores --issuer-name)")

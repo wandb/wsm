@@ -73,7 +73,7 @@ If a GitOps tool (Argo CD, Flux) manages the CR, set `spec.supportBundle.enabled
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `mode` | string | `gateway` | Networking mode: `gateway` or `ingress` |
+| `mode` | string | `gateway` | WSM defaults to `gateway` for a fresh deployment. For a file with a routing block, set `ingress` or `gateway` explicitly. To disable routing, set `mode: ""` and omit both routing blocks |
 | `gatewayAPI` | object | — | Gateway API configuration (when `mode: gateway`) |
 | `ingress` | object | — | Ingress configuration (when `mode: ingress`) |
 | `tls` | object | — | TLS/SSL configuration |
@@ -82,7 +82,7 @@ If a GitOps tool (Argo CD, Flux) manages the CR, set `spec.supportBundle.enabled
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `gateway.managed` | bool | `true` | Operator manages the Gateway resource |
+| `gateway.managed` | bool | `true` | WSM creates a managed Gateway by default. For an external Gateway set `managed: false` and provide `gatewayRef.name` |
 | `gateway.gatewayClassName` | string | `nginx` | Gateway class name |
 | `gateway.infrastructureAnnotations` | map[string]string | — | Provider-specific annotations for the Gateway service |
 
@@ -90,7 +90,8 @@ If a GitOps tool (Argo CD, Flux) manages the CR, set `spec.supportBundle.enabled
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `ingressClassName` | string | Name of the IngressClass to use |
+| `ingressClassName` | string | Required even for an externally managed Ingress |
+| `managed` | bool | Defaults to true. Set false to provide your own Ingress |
 | `name` | string | Override the generated Ingress resource name (defaults to the CR name) |
 
 ### `spec.networking.tls`

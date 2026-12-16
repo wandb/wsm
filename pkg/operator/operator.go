@@ -16,6 +16,7 @@ import (
 	"github.com/docker/go-connections/tlsconfig"
 	appsv1 "github.com/wandb/operator/api/v1"
 	v2 "github.com/wandb/operator/api/v2"
+	"github.com/wandb/wsm/pkg/kind"
 	"github.com/wandb/wsm/pkg/kubectl"
 	"github.com/wandb/wsm/pkg/license"
 	"github.com/wandb/wsm/pkg/observability/telemetry"
@@ -424,8 +425,8 @@ func installOrUpgradeNginxGateway(ctx context.Context, mirror *MirrorConfig, gat
 			"service": map[string]any{
 				"type": "NodePort",
 				"nodePorts": []map[string]any{
-					{"port": 31437, "listenerPort": 8080},
-					{"port": 30478, "listenerPort": 8443},
+					{"port": kind.HTTPNodePort, "listenerPort": kind.HTTPListenerPort},
+					{"port": kind.HTTPSNodePort, "listenerPort": kind.HTTPSListenerPort},
 				},
 			},
 		}
@@ -584,6 +585,98 @@ func findNginxGateway(ctx context.Context) (*k8sappsv1.Deployment, error) {
 
 func isWsmNginxGateway(deploy *k8sappsv1.Deployment) bool {
 	return deploy.Namespace == nginxGatewayNamespace && deploy.Labels[instanceLabel] == nginxGatewayReleaseName
+}
+
+// KindGatewayPort verifies the installed nginx mapping before changing a listener.
+// Helm decodes stored numeric values as JSON numbers.
+func KindGatewayPort(ctx context.Context, namespace, name string, listener, node int) (bool, error) {
+	owned, err := kubectl.HasDeploymentMarker(ctx, "default", "kind-cluster")
+	if err != nil && !errors.IsForbidden(err) {
+		return false, err
+	}
+	if !owned {
+		fmt.Fprintln(os.Stderr, "Warning: kind-cluster ownership is missing or unreadable. WSM will not map ports. Check your cluster port mappings and configure Gateway listeners explicitly if needed.")
+		return false, nil
+	}
+	settings := cli.New()
+	settings.SetNamespace(nginxGatewayNamespace)
+	settings.KubeContext = kubectl.GetContext()
+	cfg, err := initActionConfig(settings)
+	if err != nil {
+		return false, err
+	}
+	rel, err := action.NewGet(cfg).Run(nginxGatewayReleaseName)
+	if err != nil {
+		fmt.Println("Warning: cannot verify the Kind nginx release, leaving the Gateway listener unchanged")
+		return false, nil
+	}
+	release, ok := rel.(*v1.Release)
+	if !ok || !hasKindMapping(release.Config, listener, node) {
+		return false, nil
+	}
+	_, cs, err := kubectl.GetClientset()
+	if err != nil {
+		return false, err
+	}
+	services, err := cs.CoreV1().Services(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return false, fmt.Errorf("check Kind Gateway node port: %w", err)
+	}
+	for i := range services.Items {
+		svc := &services.Items[i]
+		reserved := int(svc.Spec.HealthCheckNodePort) == node || slices.ContainsFunc(svc.Spec.Ports, func(p corev1.ServicePort) bool { return int(p.NodePort) == node })
+		if !reserved {
+			continue
+		}
+		if svc.Namespace == namespace {
+			owner := metav1.GetControllerOf(svc)
+			if owner != nil && owner.Kind == "Gateway" && owner.Name == name+"-gateway" {
+				_, dyn, err := kubectl.GetDynamicClientset()
+				if err != nil {
+					return false, err
+				}
+				gvr := schema.GroupVersionResource{Group: gatewayAPIGroup, Version: "v1", Resource: "gateways"}
+				gateway, err := dyn.Resource(gvr).Namespace(namespace).Get(ctx, owner.Name, metav1.GetOptions{})
+				if err != nil {
+					return false, err
+				}
+				cr, err := GetCR(ctx, name, namespace)
+				if err != nil {
+					return false, err
+				}
+				if gateway.GetUID() == owner.UID && ownedGateway(gateway.GetOwnerReferences(), cr.Name, cr.UID) {
+					continue
+				}
+			}
+		}
+		return false, fmt.Errorf("node port %d is already used by %s/%s on Kind, use an existing Gateway or disable automatic routing with --gateway-class=''", node, svc.Namespace, svc.Name)
+	}
+	return true, nil
+}
+
+// The Operator uses SetOwnerReference, not a controller reference, on Gateways.
+func ownedGateway(owners []metav1.OwnerReference, name string, uid types.UID) bool {
+	for _, owner := range owners {
+		if uid != "" && owner.UID == uid && owner.Kind == "WeightsAndBiases" && owner.Name == name && owner.APIVersion == "apps.wandb.com/v2" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasKindMapping(values map[string]any, listener, node int) bool {
+	if t, _ := nestedValue(values, "nginx", "service", "type"); t != "NodePort" {
+		return false
+	}
+	raw, _ := nestedValue(values, "nginx", "service", "nodePorts")
+	ports, _ := raw.([]any)
+	for _, item := range ports {
+		port, ok := item.(map[string]any)
+		if ok && fmt.Sprint(port["listenerPort"]) == fmt.Sprint(listener) && fmt.Sprint(port["port"]) == fmt.Sprint(node) {
+			return true
+		}
+	}
+	return false
 }
 
 // DeleteNginxGateway uninstalls the nginx-gateway-fabric Helm release. removed is false

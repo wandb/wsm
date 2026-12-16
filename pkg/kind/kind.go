@@ -18,6 +18,14 @@ import (
 	"sigs.k8s.io/kind/pkg/cluster"
 )
 
+// WSM publishes these fixed node ports through Kind's configurable host ports.
+const (
+	HTTPNodePort      = 31437
+	HTTPSNodePort     = 30478
+	HTTPListenerPort  = 8080
+	HTTPSListenerPort = 8443
+)
+
 // DefaultNodeImage is the kind/node image used when none is supplied.
 // Pinned by digest so a mirrored copy must match this exact manifest.
 const DefaultNodeImage = "kindest/node:v1.35.1@sha256:05d7bcdefbda08b4e038f644c4df690cdac3fba8b06f8289f30e10026720a1ab"
@@ -200,8 +208,8 @@ func generateClusterConfig(workers int, httpPort int32, httpsPort int32, nodeIma
 		Role:  config.ControlPlaneRole,
 		Image: nodeImage,
 		ExtraPortMappings: []config.PortMapping{
-			{ContainerPort: 31437, HostPort: httpPort, ListenAddress: ingressListenAddress, Protocol: config.PortMappingProtocolTCP},
-			{ContainerPort: 30478, HostPort: httpsPort, ListenAddress: ingressListenAddress, Protocol: config.PortMappingProtocolTCP},
+			{ContainerPort: HTTPNodePort, HostPort: httpPort, ListenAddress: ingressListenAddress, Protocol: config.PortMappingProtocolTCP},
+			{ContainerPort: HTTPSNodePort, HostPort: httpsPort, ListenAddress: ingressListenAddress, Protocol: config.PortMappingProtocolTCP},
 		},
 		KubeadmConfigPatches: []string{`kind: InitConfiguration
 nodeRegistration:

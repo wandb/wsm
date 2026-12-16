@@ -40,6 +40,10 @@ wsm deploy-v2 wandb deploy \
   --wandb-hostname http://localhost:9090
 ```
 
+In this example, the browser connects to port `9090`. Kind forwards it to node port `31437`, which sends traffic to the nginx HTTP listener on `8080`. WSM reports the expected mapping when the URL and listener ports differ.
+
+Set `--wandb-hostname` to a complete HTTP or HTTPS URL. WSM keeps your public URL and uses the internal nginx listener on port `8080` for HTTP or `8443` for HTTPS. This requires a WSM-created Kind cluster and the matching nginx port mapping. Reusing a cluster with `--setup-k8s-cluster` does not mark it as WSM-created. If the marker is missing, supply listeners matching your existing port mappings. Explicit listeners and externally managed Gateways keep their own settings. A second Gateway cannot claim a node port already in use. Share an existing Gateway or use `--gateway-class=""` for internal access only.
+
 ## Option 2: User-Managed Kind Cluster
 
 If you already have a Kind cluster, ensure it meets the requirements below.

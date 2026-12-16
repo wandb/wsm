@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -331,6 +332,9 @@ func wandbCreateCmd() *cobra.Command {
 			f := wandbCRFlagsFrom(cmd)
 			obj, err := prepareInstance(cmd, f, true)
 			if err != nil {
+				return err
+			}
+			if err := configureKindListener(cmd.Context(), obj.Unstructured); err != nil {
 				return err
 			}
 			return deployWandbCR(cmd.Context(), obj)
@@ -793,6 +797,13 @@ func performDeploy(cmd *cobra.Command, opts deployOptions, obj *preparedInstance
 		currentStep++
 	}
 
+	// A fresh install needs the nginx port mapping before selecting a listener.
+	if obj != nil {
+		if err := configureKindListener(ctx, obj.Unstructured); err != nil {
+			return err
+		}
+	}
+
 	// Step: Ensure cert-manager
 	if opts.installCertManagerMode != certManagerInstallModeFalse {
 		fmt.Printf("[%d/%d] Ensuring cert-manager...", currentStep, totalSteps)
@@ -1002,6 +1013,72 @@ func destroyWandbCR(ctx context.Context, name string, namespace string) error {
 	}
 
 	return nil
+}
+
+func configureKindListener(ctx context.Context, obj *unstructured.Unstructured) error {
+	var cr v2.WeightsAndBiases
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &cr); err != nil {
+		return err
+	}
+	n := cr.Spec.Networking
+	if n.Mode != v2.NetworkingModeGatewayAPI || n.GatewayAPI == nil {
+		return nil
+	}
+	g := n.GatewayAPI.Gateway
+	if !g.Managed {
+		return nil
+	}
+	implicit := func() error {
+		if len(g.Listeners) == 0 && n.GatewayAPI.ListenerName != nil && *n.GatewayAPI.ListenerName != "http" {
+			return errors.New("the default Gateway listener is named http; supply a matching listener in YAML")
+		}
+		return nil
+	}
+	if !strings.HasPrefix(kubectl.GetContext(), "kind-") || g.GatewayClassName == nil || *g.GatewayClassName != "nginx" {
+		return implicit()
+	}
+	if len(g.Listeners) > 0 {
+		for _, l := range g.Listeners {
+			var node int
+			switch l.Port {
+			case kind.HTTPListenerPort:
+				node = kind.HTTPNodePort
+			case kind.HTTPSListenerPort:
+				node = kind.HTTPSNodePort
+			default:
+				continue
+			}
+			if _, err := operator.KindGatewayPort(ctx, cr.Namespace, cr.Name, int(l.Port), node); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	u, err := url.Parse(cr.Spec.Wandb.Hostname)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return errors.New("the Kind nginx listener requires an http:// or https:// W&B hostname")
+	}
+	listener, node := kind.HTTPListenerPort, kind.HTTPNodePort
+	if u.Scheme == "https" {
+		listener, node = kind.HTTPSListenerPort, kind.HTTPSNodePort
+	}
+	ok, err := operator.KindGatewayPort(ctx, cr.Namespace, cr.Name, listener, node)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return implicit()
+	}
+	if port := u.Port(); port != "" && port != strconv.Itoa(listener) {
+		fmt.Fprintf(os.Stderr, "Kind: keeping URL port %s with internal Gateway listener %d. Verify the cluster maps host port %s to node port %d.\n", port, listener, port, node)
+	}
+	name := "http" // Operator default for both protocols.
+	if n.GatewayAPI.ListenerName != nil {
+		name = *n.GatewayAPI.ListenerName
+	}
+	return unstructured.SetNestedSlice(obj.Object, []any{map[string]any{
+		"name": name, "protocol": strings.ToUpper(u.Scheme), "hostname": u.Hostname(), "port": int64(listener),
+	}}, "spec", "networking", "gatewayAPI", "gateway", "listeners")
 }
 
 func deployWandbCR(ctx context.Context, obj *preparedInstance) error {

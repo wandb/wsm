@@ -66,9 +66,12 @@ what the in-cluster webhook would emit after upgrade.`,
 			// Built before --strip-roundtrip runs: the v1 round-trip annotations mark the CR as converted
 			// from v1, which the v1 migration checks need. The parked v1 literals are filled in so the
 			// checks see the CR the reconciler will produce.
-			preflightCR, err := preflight.WithLegacyPendingValues(v2CR)
-			if err != nil {
-				return err
+			var preflightCR *unstructured.Unstructured
+			if !skipPreflight {
+				preflightCR, err = preflight.WithLegacyPendingValues(v2CR)
+				if err != nil {
+					return err
+				}
 			}
 
 			if stripRoundTrip {

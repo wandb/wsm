@@ -103,7 +103,13 @@ what the in-cluster webhook would emit after upgrade.`,
 				return err
 			}
 			printPreflightResults(runs, verbose)
-			return preflight.Err(runs)
+			if err := preflight.Err(runs); err != nil {
+				// The result lines and summary already communicate the failure. Avoid
+				// Cobra appending a second, field-path-heavy error line.
+				cmd.SilenceErrors = true
+				return err
+			}
+			return nil
 		},
 	}
 

@@ -1,5 +1,8 @@
 # On-Prem / Air-Gapped Deployment
 
+WSM checks the public server catalog only when the resolved instance uses the default public source. An explicit manifest repository in YAML or `--cr-set` also works offline. The mirror supplies a default repository when none was provided. Mount any `file://` path inside the Operator pod before deploying the instance.
+
+
 This guide covers two deployment models:
 
 - **Managed (online)** — your cluster can reach the public registries; WSM pulls charts and images directly.

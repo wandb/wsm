@@ -129,7 +129,7 @@ func addWandbCRFlags(cmd *cobra.Command) {
 	fs.String("object-store-storage-size", "", "Override the managed object store (SeaweedFS) storage size, e.g. 20Gi. Must be < 30Gi: the operator derives SeaweedFS volumeSizeLimitMB from this and the master rejects a limit >= 30000. Leave empty to use the size preset's default.")
 	fs.String("wandb-hostname", "http://localhost:8080", "Hostname to use for the W&B instance")
 	fs.String("wandb-version", "", fmt.Sprintf("Server manifest version (defaults to %s when unset; must be >= %s; a leading v is accepted)", defaultWandbVersion, minWandbVersion))
-	fs.String("manifest-repository", "", "Server manifest source: an OCI repository (e.g. oci://harbor.corp/wandb/server-manifest) or a file:// path mounted onto the operator pod. Defaults to oci://<mirror>/wandb/server-manifest when --mirror-registry is set, else the operator default.")
+	fs.String("manifest-repository", "", "Server manifest source: an OCI repository (bare paths default to oci://, e.g. oci://harbor.corp/wandb/server-manifest) or a file:// path mounted onto the operator pod. Defaults to oci://<mirror>/wandb/server-manifest when --mirror-registry is set, else the operator default.")
 	fs.String("mirror-registry", "", "Install charts, operator/infra images, and the W&B app images from this air-gapped mirror registry, e.g. harbor.corp:5443. Managed data-plane images (ClickHouse/MySQL/Redis/SeaweedFS/Kafka) keep upstream refs and reach the mirror via each node's container-runtime registry mirror. Populate it first with 'wsm registry mirror --to <same-host>'.")
 	fs.Bool("insecure-registry", false, "Use plain HTTP / skip TLS verification when talking to --mirror-registry")
 	fs.String("registry-ca-file", "", "PEM CA bundle to trust for an HTTPS --mirror-registry with a self-signed / internal-CA cert")
@@ -1449,30 +1449,6 @@ func validateWandbVersion(version string) error {
 	return serverversion.CheckFloor(version, minWandbVersion)
 }
 
-// normalizeMirrorManifestSource defaults the server-manifest source from the mirror
-// and rejects a source the operator can't consume. When installing from a mirror,
-// defaulting manifestRepo to oci://<mirror>/wandb/server-manifest makes the operator
-// pull the manifest (and every app image it references) offline — 'wsm registry mirror
-// --wandb-version' pushes it to exactly this path. willReconcile is true when the CR is
-// actually applied this run (always for `wandb deploy`; only with --include-cr for
-// `operator`); when false the operator stack still installs and the CR is deferred, so
-// an unusable source is a warning, not a failure.
-func normalizeMirrorManifestSource(f *wandbCRFlags, willReconcile bool) error {
-	if f.manifestRepo == "" && f.mirrorRegistry != "" {
-		f.manifestRepo = "oci://" + strings.TrimRight(f.mirrorRegistry, "/") + "/wandb/server-manifest"
-	}
-	// An oci:// manifest is fetched over HTTPS; a plain-HTTP mirror can't serve it. A
-	// file:// source is mounted onto the operator pod and needs no registry TLS.
-	if f.insecureRegistry && strings.HasPrefix(f.manifestRepo, "oci://") {
-		msg := "--insecure-registry: the operator fetches an oci:// server manifest over HTTPS and cannot use a plain-HTTP registry. Serve the mirror over HTTPS with --registry-ca-file, or deliver the manifest via --manifest-repository file://… (see docs/deployment/on-prem.md)"
-		if willReconcile {
-			return errors.New(msg)
-		}
-		fmt.Println("⚠ " + msg + "; the operator stack will install but the W&B instance will not reconcile until you provide a usable manifest source.")
-	}
-	return nil
-}
-
 // prepareInstance handles both deployment paths. Even without a CR the chart
 // can consume the shared pull secrets.
 func prepareInstance(cmd *cobra.Command, f wandbCRFlags, include bool) (*unstructured.Unstructured, error) {
@@ -1508,7 +1484,7 @@ func prepareInstance(cmd *cobra.Command, f wandbCRFlags, include bool) (*unstruc
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &cr); err != nil {
 		return nil, fmt.Errorf("invalid W&B configuration: %w", err)
 	}
-	cr.Spec.Wandb.Version = operator.NormalizeVersion(cr.Spec.Wandb.Version)
+	resolveManifest(&cr.Spec.Wandb, f.mirrorRegistry)
 	if err := validateInstance(&cr, f); err != nil {
 		return nil, err
 	}
@@ -1517,7 +1493,11 @@ func prepareInstance(cmd *cobra.Command, f wandbCRFlags, include bool) (*unstruc
 	if err := unstructured.SetNestedField(obj.Object, wandb.Version, "spec", "wandb", "version"); err != nil {
 		return nil, err
 	}
-	if f.mirrorRegistry == "" && f.manifestRepo == "" {
+	if wandb.ManifestRepository != "" {
+		if err := unstructured.SetNestedField(obj.Object, wandb.ManifestRepository, "spec", "wandb", "manifestRepository"); err != nil {
+			return nil, err
+		}
+	} else if cr.Spec.Global.ImageRegistry == "" {
 		// Only public installs need a Docker Hub lookup, after local validation.
 		if err := serverversion.CheckAvailable(cmd.Context(), wandb.Version, minWandbVersion); err != nil {
 			return nil, err
@@ -1531,9 +1511,6 @@ func resolveInstance(cmd *cobra.Command, f wandbCRFlags) (*unstructured.Unstruct
 	if err != nil {
 		return nil, err
 	}
-	if err := normalizeMirrorManifestSource(&f, true); err != nil {
-		return nil, err
-	}
 	wandbCR := operator.DefaultWandbCR()
 	if f.crFile != "" {
 		wandbCR, err = readCRFile(f.crFile)
@@ -1545,6 +1522,17 @@ func resolveInstance(cmd *cobra.Command, f wandbCRFlags) (*unstructured.Unstruct
 		return nil, err
 	}
 	return operator.PrepareCR(wandbCR, overrides)
+}
+
+func resolveManifest(w *v2.WandbAppSpec, mirror string) {
+	w.Version = operator.NormalizeVersion(w.Version)
+	if w.ManifestRepository == "" && mirror != "" {
+		w.ManifestRepository = "oci://" + strings.TrimRight(mirror, "/") + "/wandb/server-manifest"
+	}
+	// The beta.10 webhook defaults bare registry references to OCI.
+	if w.ManifestRepository != "" && !strings.Contains(w.ManifestRepository, "://") {
+		w.ManifestRepository = "oci://" + w.ManifestRepository
+	}
 }
 
 func validateInstance(cr *v2.WeightsAndBiases, f wandbCRFlags) error {
@@ -1566,6 +1554,21 @@ func validateInstance(cr *v2.WeightsAndBiases, f wandbCRFlags) error {
 	}
 	if err := validateWandbVersion(s.Wandb.Version); err != nil {
 		return err
+	}
+	return validateManifestRepository(s.Wandb.ManifestRepository, f)
+}
+
+func validateManifestRepository(repo string, f wandbCRFlags) error {
+	if repo == "" {
+		return nil
+	}
+	source, err := url.Parse(repo)
+	if err != nil || (source.Scheme != "oci" && source.Scheme != "file") ||
+		(source.Scheme == "oci" && source.Hostname() == "") || (source.Scheme == "file" && source.Path == "" && source.Host == "") {
+		return errors.New("spec.wandb.manifestRepository requires an OCI repository or a file:// path")
+	}
+	if f.insecureRegistry && f.mirrorRegistry != "" && strings.HasPrefix(strings.TrimPrefix(repo, "oci://"), strings.TrimRight(f.mirrorRegistry, "/")+"/") {
+		return errors.New("--insecure-registry: the operator requires HTTPS for an OCI manifest; use --registry-ca-file or a mounted file:// manifest")
 	}
 	return nil
 }

@@ -24,6 +24,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"knative.dev/pkg/ptr"
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
@@ -69,8 +72,6 @@ const (
 	nginxGatewayInstallModeTrue  = "true"
 	nginxGatewayInstallModeFalse = "false"
 )
-
-var wandbCR = operator.DefaultWandbCR()
 
 // DeployV2Cmd returns the deploy-v2 command with subcommands
 func DeployV2Cmd() *cobra.Command {
@@ -330,11 +331,11 @@ func wandbCreateCmd() *cobra.Command {
 			createAwsIngressClass, _ := cmd.Flags().GetBool("create-aws-ingress-class")
 			createAwsStorageClass, _ := cmd.Flags().GetBool("create-aws-storage-class")
 
-			crOverrides, err := prepareInstance(cmd, f, true)
+			obj, err := prepareInstance(cmd, f, true)
 			if err != nil {
 				return err
 			}
-			return deployWandbCR(cmd.Context(), f.createCA, createAwsStorageClass, createAwsIngressClass, f.ingressClass, crOverrides)
+			return deployWandbCR(cmd.Context(), f.createCA, createAwsStorageClass, createAwsIngressClass, f.ingressClass, obj)
 		},
 	}
 
@@ -398,9 +399,12 @@ flags also configure the operator install itself.`,
 			if opts.chart.InstallTimeout < 0 {
 				return fmt.Errorf("--operator-install-timeout must not be negative: %s", opts.chart.InstallTimeout)
 			}
-			crOverrides, err := prepareInstance(cmd, f, includeCR)
+			obj, err := prepareInstance(cmd, f, includeCR)
 			if err != nil {
 				return err
+			}
+			if obj != nil {
+				f.wandbNamespace = obj.GetNamespace()
 			}
 
 			opts.chart.Telemetry = telemetryConfig
@@ -415,7 +419,7 @@ flags also configure the operator install itself.`,
 				}
 			}
 			deployStart := time.Now()
-			if err := performDeploy(cmd, opts, includeCR, f.createCA, createAwsStorageClass, createAwsIngressClass, f.ingressClass, crOverrides); err != nil {
+			if err := performDeploy(cmd, opts, f.createCA, createAwsStorageClass, createAwsIngressClass, f.ingressClass, obj); err != nil {
 				fmt.Printf("\n✗ Operator install failed: %v\n", err)
 				return err
 			}
@@ -714,7 +718,7 @@ func checkOperatorArch(ctx context.Context, operatorImageTag string, allowUnsupp
 	return fmt.Errorf("%s\n  Pass --allow-unsupported-arch to override (only if you know your operator image is multi-arch)", msg)
 }
 
-func performDeploy(cmd *cobra.Command, opts deployOptions, includeCR bool, createCA, createAwsStorageClass, createAwsIngressClass bool, ingressClass string, crOverrides []operator.CROverride) error {
+func performDeploy(cmd *cobra.Command, opts deployOptions, createCA, createAwsStorageClass, createAwsIngressClass bool, ingressClass string, obj *unstructured.Unstructured) error {
 	ctx := cmd.Context()
 	chart := &opts.chart
 	mirror := chart.Mirror
@@ -950,12 +954,12 @@ func performDeploy(cmd *cobra.Command, opts deployOptions, includeCR bool, creat
 	fmt.Printf(" ✓ (%s)\n", time.Since(start).Round(time.Second))
 	currentStep++
 
-	if includeCR {
+	if obj != nil {
 		// Step 5: Create W&B instance
 		fmt.Printf("[%d/%d] Creating W&B instance...", currentStep, totalSteps)
 		start = time.Now()
 
-		err := deployWandbCR(ctx, createCA, createAwsStorageClass, createAwsIngressClass, ingressClass, crOverrides)
+		err := deployWandbCR(ctx, createCA, createAwsStorageClass, createAwsIngressClass, ingressClass, obj)
 		if err != nil {
 			return err
 		}
@@ -1004,13 +1008,13 @@ func destroyWandbCR(ctx context.Context, name string, namespace string) error {
 	return nil
 }
 
-func deployWandbCR(ctx context.Context, createCA bool, createAwsStorageClass, createAwsIngressClass bool, ingressClass string, crOverrides []operator.CROverride) error {
-	if err := operator.CreateNamespace(ctx, wandbCR.Namespace); err != nil {
+func deployWandbCR(ctx context.Context, createCA bool, createAwsStorageClass, createAwsIngressClass bool, ingressClass string, obj *unstructured.Unstructured) error {
+	if err := operator.CreateNamespace(ctx, obj.GetNamespace()); err != nil {
 		return err
 	}
 
 	if createCA {
-		err := createCAIssuer(ctx, wandbCR.Name, wandbCR.Namespace)
+		err := createCAIssuer(ctx, obj.GetName(), obj.GetNamespace())
 		if err != nil {
 			return fmt.Errorf("failed to create CA issuer: %w", err)
 		}
@@ -1030,12 +1034,12 @@ func deployWandbCR(ctx context.Context, createCA bool, createAwsStorageClass, cr
 		}
 	}
 
-	if err := operator.ApplyCR(ctx, wandbCR, crOverrides); err != nil {
+	if err := operator.ApplyPreparedCR(ctx, obj); err != nil {
 		fmt.Println(" ✗")
 		return err
 	}
 
-	if err := kubectl.CreateDeploymentMarker(ctx, "", wandbCR.Namespace, "wandb-cr"); err != nil {
+	if err := kubectl.CreateDeploymentMarker(ctx, "", obj.GetNamespace(), "wandb-cr"); err != nil {
 		fmt.Println(" ✗")
 		return err
 	}
@@ -1445,125 +1449,6 @@ func validateWandbVersion(version string) error {
 	return serverversion.CheckFloor(version, minWandbVersion)
 }
 
-// prepareInstance handles both deployment paths. Even without a CR the chart
-// can consume the shared pull secrets.
-func prepareInstance(cmd *cobra.Command, f wandbCRFlags, include bool) ([]operator.CROverride, error) {
-	if err := validateObservabilityMode(f.telemetryMode); err != nil {
-		return nil, err
-	}
-	if cmd.Flags().Changed("image-pull-secret") && len(f.imagePullSecrets) == 0 {
-		return nil, errors.New("--image-pull-secret must not be empty")
-	}
-	if err := operator.ValidateImagePullSecretNames(f.imagePullSecrets); err != nil || !include {
-		return nil, err
-	}
-	if cmd.Name() == "operator" {
-		markInstanceFlagGroups(cmd)
-		if err := cmd.ValidateFlagGroups(); err != nil {
-			return nil, err
-		}
-	}
-	if err := validateNetworkingFlags(cmd.Flags().Changed("gateway-class"), f.gatewayClass, f.ingressClass); err != nil {
-		return nil, err
-	}
-	awsIngress, _ := cmd.Flags().GetBool("create-aws-ingress-class")
-	if err := validateCRFlagDependencies(f, awsIngress); err != nil {
-		return nil, err
-	}
-	overrides, err := operator.ParseCROverrides(f.crSet)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := validateVersionOverride(overrides); err != nil {
-		return nil, err
-	}
-	if err := validateRetentionOverride(overrides); err != nil {
-		return nil, err
-	}
-	if err := validateSizeOverride(overrides); err != nil {
-		return nil, err
-	}
-	if err := normalizeMirrorManifestSource(&f, true); err != nil {
-		return nil, err
-	}
-	if err := processWandbCR(cmd, f); err != nil {
-		return nil, err
-	}
-	if err := crossCheckWandbVersion(cmd.Context(), f, overrides); err != nil {
-		return nil, err
-	}
-	return overrides, nil
-}
-
-// effectiveWandbVersion returns the version that will actually deploy: the last
-// `--cr-set spec.wandb.version` override if present, else the resolved value.
-func effectiveWandbVersion(overrides []operator.CROverride, resolved string) string {
-	version := resolved
-	for _, o := range overrides {
-		if strings.Join(o.Path, ".") == "spec.wandb.version" {
-			version = operator.OverrideStringValue(o)
-		}
-	}
-	return version
-}
-
-// crossCheckWandbVersion rejects a resolved version that is not a published
-// wandb/local tag. It is skipped when deploying from a mirror/manifest source,
-// since Docker Hub is unreachable offline and the tag list would not apply.
-func crossCheckWandbVersion(ctx context.Context, f wandbCRFlags, overrides []operator.CROverride) error {
-	if f.mirrorRegistry != "" || f.manifestRepo != "" {
-		return nil
-	}
-	version := effectiveWandbVersion(overrides, wandbCR.Spec.Wandb.Version)
-	return serverversion.CheckAvailable(ctx, version, minWandbVersion)
-}
-
-// validateVersionOverride applies the minWandbVersion floor to a
-// `--cr-set spec.wandb.version=…` override, so the escape hatch can't undercut
-// the minimum supported server.
-func validateVersionOverride(overrides []operator.CROverride) error {
-	for _, o := range overrides {
-		if strings.Join(o.Path, ".") != "spec.wandb.version" {
-			continue
-		}
-		// Check the literal text: a bare 1.0 parses as a float but is a valid version.
-		// Every match is checked, since a later override wins on apply.
-		if err := validateWandbVersion(operator.OverrideStringValue(o)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// validateRetentionOverride guards `--cr-set spec.retentionPolicy.onDelete=…`,
-// which the CRD doesn't validate.
-func validateRetentionOverride(overrides []operator.CROverride) error {
-	for _, o := range overrides {
-		if strings.Join(o.Path, ".") != "spec.retentionPolicy.onDelete" {
-			continue
-		}
-		if err := validateRetentionPolicy(operator.OverrideStringValue(o)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// validateSizeOverride guards `--cr-set spec.size=…`. The CRD enum also rejects a
-// bad value on apply; this just fails fast with the same message as --size.
-func validateSizeOverride(overrides []operator.CROverride) error {
-	for _, o := range overrides {
-		if strings.Join(o.Path, ".") != "spec.size" {
-			continue
-		}
-		if err := validateSize(operator.OverrideStringValue(o)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // normalizeMirrorManifestSource defaults the server-manifest source from the mirror
 // and rejects a source the operator can't consume. When installing from a mirror,
 // defaulting manifestRepo to oci://<mirror>/wandb/server-manifest makes the operator
@@ -1588,16 +1473,107 @@ func normalizeMirrorManifestSource(f *wandbCRFlags, willReconcile bool) error {
 	return nil
 }
 
-func processWandbCR(cmd *cobra.Command, f wandbCRFlags) error {
-	if f.crFile != "" {
-		var err error
-		wandbCR, err = readCRFile(f.crFile)
-		if err != nil {
-			fmt.Printf("failed to read CR file: %v\n", err)
-			return err
+// prepareInstance handles both deployment paths. Even without a CR the chart
+// can consume the shared pull secrets.
+func prepareInstance(cmd *cobra.Command, f wandbCRFlags, include bool) (*unstructured.Unstructured, error) {
+	if err := validateObservabilityMode(f.telemetryMode); err != nil {
+		return nil, err
+	}
+	if cmd.Flags().Changed("image-pull-secret") && len(f.imagePullSecrets) == 0 {
+		return nil, errors.New("--image-pull-secret must not be empty")
+	}
+	if err := operator.ValidateImagePullSecretNames(f.imagePullSecrets); err != nil || !include {
+		return nil, err
+	}
+	if cmd.Name() == "operator" {
+		markInstanceFlagGroups(cmd)
+		if err := cmd.ValidateFlagGroups(); err != nil {
+			return nil, err
 		}
 	}
+	if err := validateNetworkingFlags(cmd.Flags().Changed("gateway-class"), f.gatewayClass, f.ingressClass); err != nil {
+		return nil, err
+	}
+	awsIngress, _ := cmd.Flags().GetBool("create-aws-ingress-class")
+	if err := validateCRFlagDependencies(f, awsIngress); err != nil {
+		return nil, err
+	}
+	obj, err := resolveInstance(cmd, f)
+	if err != nil {
+		return nil, err
+	}
+	// Read the final values from the actual request. Re-encoding a typed CR
+	// would discard --cr-set fields that the pinned Go API doesn't know.
+	var cr v2.WeightsAndBiases
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &cr); err != nil {
+		return nil, fmt.Errorf("invalid W&B configuration: %w", err)
+	}
+	cr.Spec.Wandb.Version = operator.NormalizeVersion(cr.Spec.Wandb.Version)
+	if err := validateInstance(&cr, f); err != nil {
+		return nil, err
+	}
 
+	wandb := cr.Spec.Wandb
+	if err := unstructured.SetNestedField(obj.Object, wandb.Version, "spec", "wandb", "version"); err != nil {
+		return nil, err
+	}
+	if f.mirrorRegistry == "" && f.manifestRepo == "" {
+		// Only public installs need a Docker Hub lookup, after local validation.
+		if err := serverversion.CheckAvailable(cmd.Context(), wandb.Version, minWandbVersion); err != nil {
+			return nil, err
+		}
+	}
+	return obj, nil
+}
+
+func resolveInstance(cmd *cobra.Command, f wandbCRFlags) (*unstructured.Unstructured, error) {
+	overrides, err := operator.ParseCROverrides(f.crSet)
+	if err != nil {
+		return nil, err
+	}
+	if err := normalizeMirrorManifestSource(&f, true); err != nil {
+		return nil, err
+	}
+	wandbCR := operator.DefaultWandbCR()
+	if f.crFile != "" {
+		wandbCR, err = readCRFile(f.crFile)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := processWandbCR(cmd, f, wandbCR); err != nil {
+		return nil, err
+	}
+	return operator.PrepareCR(wandbCR, overrides)
+}
+
+func validateInstance(cr *v2.WeightsAndBiases, f wandbCRFlags) error {
+	if cr.APIVersion != "apps.wandb.com/v2" || cr.Kind != "WeightsAndBiases" {
+		return errors.New("expected an apps.wandb.com/v2 WeightsAndBiases resource")
+	}
+	if len(validation.IsDNS1123Subdomain(cr.Name)) != 0 || len(validation.IsDNS1123Label(cr.Namespace)) != 0 {
+		return errors.New("invalid W&B name or namespace")
+	}
+	s := &cr.Spec
+	if strings.TrimSpace(s.Wandb.Hostname) == "" {
+		return errors.New("spec.wandb.hostname is required")
+	}
+	if err := validateSize(string(s.Size)); err != nil {
+		return err
+	}
+	if err := validateRetentionPolicy(string(s.RetentionPolicy.OnDelete)); err != nil {
+		return err
+	}
+	if err := validateWandbVersion(s.Wandb.Version); err != nil {
+		return err
+	}
+	return nil
+}
+
+func processWandbCR(cmd *cobra.Command, f wandbCRFlags, wandbCR *v2.WeightsAndBiases) error {
+	if cmd.Flags().Changed("wandb-namespace") || wandbCR.Namespace == "" {
+		wandbCR.Namespace = f.wandbNamespace
+	}
 	// Apply each flag only when explicitly set; otherwise keep the CR-file value,
 	// falling back to the flag default (carried in f.*) when the file left it empty.
 	// Preserves the documented precedence: --cr-set > flags > --cr-file.
@@ -1614,28 +1590,12 @@ func processWandbCR(cmd *cobra.Command, f wandbCRFlags) error {
 		wandbCR.Spec.RetentionPolicy.OnDelete = v2.OnDeletePolicy(f.retentionPolicy)
 	}
 
-	// --cr-set is validated separately, like the version floor below.
-	if err := validateSize(string(wandbCR.Spec.Size)); err != nil {
-		return err
-	}
-	if err := validateRetentionPolicy(string(wandbCR.Spec.RetentionPolicy.OnDelete)); err != nil {
-		return err
-	}
-
 	if wandbCR.Spec.Wandb.Version == "" && f.wandbVersion == "" {
 		wandbCR.Spec.Wandb.Version = defaultWandbVersion
 	}
 
 	if f.wandbVersion != "" {
 		wandbCR.Spec.Wandb.Version = f.wandbVersion
-	}
-
-	// Accept a leading v (published server tags are unprefixed), then enforce the
-	// minimum supported server on the resolved version (default, --wandb-version,
-	// or --cr-file). --cr-set is checked separately before apply.
-	wandbCR.Spec.Wandb.Version = operator.NormalizeVersion(wandbCR.Spec.Wandb.Version)
-	if err := validateWandbVersion(wandbCR.Spec.Wandb.Version); err != nil {
-		return err
 	}
 
 	if f.manifestRepo != "" {
@@ -1885,7 +1845,6 @@ func processWandbCR(cmd *cobra.Command, f wandbCRFlags) error {
 		wandbCR.Spec.Wandb.Notifications = notifications
 	}
 
-	wandbCR.Namespace = f.wandbNamespace
 	return nil
 }
 

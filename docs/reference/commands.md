@@ -251,6 +251,8 @@ wsm deploy-v2 wandb deploy [flags]
 
 > **Default managed instance.** Managed `mysql`, `redis`, `objectStore`, and `clickhouse` are keyed by instance name; `wsm` builds a single instance under the reserved key `default`. Flags that tune managed infra — `--observability-mode` (per-service telemetry) and `--objectstore-copies` — only affect that `default` instance. To run multiple instances or tune a differently-keyed one, supply the full shape via `--cr-file`.
 >
+> **Instance targeting.** Operator-only installation skips instance files and overrides. When deploying an instance, explicit name and namespace flags take precedence over YAML. Use these flags to change resource identity. You cannot override identity or status with `--cr-set`.
+
 > **Setting arbitrary CR fields with `--cr-set`.** Rather than adding a dedicated flag for every CR field, `--cr-set <path>=<value>` sets any field on the CR by its dotted path. It applies last — after the built-in template, `--cr-file`, and the typed flags — so it always wins, and the operator's CRD validates the result on apply. Use it for fields without a dedicated flag; use `--cr-file` for large or deeply-nested shapes. Values are parsed as YAML, so types infer automatically; a numeric-looking value targeting a string field (e.g. `spec.wandb.version=1.0`) is applied as the string. List **indices** are not addressable, and map **keys containing dots** (e.g. annotation keys like `eks.amazonaws.com/role-arn`) can't be targeted because the path splits on every dot — use `--cr-file` for both. Example:
 >
 > ```bash

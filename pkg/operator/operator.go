@@ -1654,10 +1654,19 @@ func newRegistryClient(settings *cli.EnvSettings, certFile, keyFile, caFile stri
 }
 
 func ApplyCR(ctx context.Context, wandbCR *v2.WeightsAndBiases, overrides []CROverride) error {
+	obj, err := PrepareCR(wandbCR, overrides)
+	if err != nil {
+		return err
+	}
+	return ApplyPreparedCR(ctx, obj)
+}
+
+// PrepareCR builds the exact request body, including ordered overrides, without contacting Kubernetes.
+func PrepareCR(wandbCR *v2.WeightsAndBiases, overrides []CROverride) (*unstructured.Unstructured, error) {
 	gvk := wandbCR.GroupVersionKind()
 	data, err := runtime.DefaultUnstructuredConverter.ToUnstructured(wandbCR)
 	if err != nil {
-		return fmt.Errorf("failed to convert to unstructured: %w", err)
+		return nil, fmt.Errorf("failed to convert to unstructured: %w", err)
 	}
 	obj := &unstructured.Unstructured{Object: data}
 
@@ -1671,8 +1680,13 @@ func ApplyCR(ctx context.Context, wandbCR *v2.WeightsAndBiases, overrides []CROv
 	// flags, and the strip — so a set field always wins and is never removed. The
 	// CRD validates the result server-side on apply.
 	if err := applyCROverrides(obj, overrides); err != nil {
-		return err
+		return nil, err
 	}
+	return obj, nil
+}
+
+// ApplyPreparedCR submits the object already validated by the caller.
+func ApplyPreparedCR(ctx context.Context, obj *unstructured.Unstructured) error {
 	warnUnservedGatewayClass(ctx, obj)
 
 	if err := kubectl.ApplyUnstructured(ctx, obj); err != nil {
@@ -1700,6 +1714,13 @@ func warnUnservedGatewayClass(ctx context.Context, obj *unstructured.Unstructure
 
 func applyCROverrides(obj *unstructured.Unstructured, overrides []CROverride) error {
 	for _, o := range overrides {
+		switch strings.Join(o.Path, ".") {
+		case "apiVersion", "kind", "metadata", "metadata.name", "metadata.namespace", "metadata.uid", "metadata.resourceVersion", "metadata.generateName":
+			return fmt.Errorf("--cr-set cannot change resource identity, use --wandb-name and --wandb-namespace")
+		}
+		if o.Path[0] == "status" {
+			return fmt.Errorf("--cr-set cannot set operator-owned status")
+		}
 		val := o.Value
 		// A number parsed for a string field (e.g. version=1.0) is set from the
 		// raw text instead, so it lands as "1.0" and not a number.

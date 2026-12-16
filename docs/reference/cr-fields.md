@@ -9,6 +9,8 @@ apiVersion: apps.wandb.com/v2
 kind: WeightsAndBiases
 ```
 
+WSM's built-in template disables internal service authentication. When a supplied YAML file omits `spec.wandb.internalServiceAuth.enabled`, beta.10 admission enables it. Set the field explicitly to keep the same behavior across both paths.
+
 ## Top-Level Fields
 
 | Field | Type | Required | Description |

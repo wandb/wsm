@@ -179,6 +179,13 @@ func addWandbCRFlags(cmd *cobra.Command) {
 	setFlagGroup(fs, flagGroupObservability, "observability-mode")
 	setFlagGroup(fs, flagGroupAdvanced, "cr-file", "cr-set")
 
+	// Operator-only runs must not enforce dependencies between unused instance flags.
+	if cmd.Name() != "operator" {
+		markInstanceFlagGroups(cmd)
+	}
+}
+
+func markInstanceFlagGroups(cmd *cobra.Command) {
 	// Only exclusivity is declared here. SMTP and Slack values can be completed by
 	// --cr-file, so "required together" rules would reject valid installs; the
 	// merge in operator.MergeNotifications checks completeness instead.
@@ -323,50 +330,11 @@ func wandbCreateCmd() *cobra.Command {
 			createAwsIngressClass, _ := cmd.Flags().GetBool("create-aws-ingress-class")
 			createAwsStorageClass, _ := cmd.Flags().GetBool("create-aws-storage-class")
 
-			if err := validateObservabilityMode(f.telemetryMode); err != nil {
-				return err
-			}
-			if err := validateNetworkingFlags(cmd.Flags().Changed("gateway-class"), f.gatewayClass, f.ingressClass); err != nil {
-				return err
-			}
-			if err := validateCRFlagDependencies(f, createAwsIngressClass); err != nil {
-				return err
-			}
-			crOverrides, err := operator.ParseCROverrides(f.crSet)
+			crOverrides, err := prepareInstance(cmd, f, true)
 			if err != nil {
 				return err
 			}
-			if err := validateVersionOverride(crOverrides); err != nil {
-				return err
-			}
-			if err := validateRetentionOverride(crOverrides); err != nil {
-				return err
-			}
-			if err := validateSizeOverride(crOverrides); err != nil {
-				return err
-			}
-
-			// The CR is applied on this path, so an unusable manifest source is fatal.
-			if err := normalizeMirrorManifestSource(&f, true); err != nil {
-				return err
-			}
-
-			ctx := context.Background()
-
-			if err := processWandbCR(cmd, f); err != nil {
-				return err
-			}
-
-			if err := crossCheckWandbVersion(ctx, f, crOverrides); err != nil {
-				return err
-			}
-
-			err = deployWandbCR(ctx, f.createCA, createAwsStorageClass, createAwsIngressClass, f.ingressClass, crOverrides)
-			if err != nil {
-				return err
-			}
-
-			return nil
+			return deployWandbCR(cmd.Context(), f.createCA, createAwsStorageClass, createAwsIngressClass, f.ingressClass, crOverrides)
 		},
 	}
 
@@ -412,15 +380,6 @@ flags also configure the operator install itself.`,
 			createAwsIngressClass, _ := cmd.Flags().GetBool("create-aws-ingress-class")
 			createAwsStorageClass, _ := cmd.Flags().GetBool("create-aws-storage-class")
 			telemetryConfig := telemetryConfigFrom(cmd)
-			// The CR only reconciles this run when --include-cr is set; otherwise the
-			// operator stack still installs and an unusable manifest source is a warning.
-			if err := normalizeMirrorManifestSource(&f, includeCR); err != nil {
-				return err
-			}
-
-			if err := validateObservabilityMode(telemetryConfig.Mode); err != nil {
-				return err
-			}
 			if err := validateKubeStateMetricsInstallMode(opts.installKubeStateMetricsMode); err != nil {
 				return err
 			}
@@ -432,12 +391,6 @@ flags also configure the operator install itself.`,
 			if telemetryConfig.Mode == telemetry.ModeForward && telemetryConfig.ForwardEndpoint == "" {
 				return fmt.Errorf("--observability-mode=forward requires --observability-forward-endpoint")
 			}
-			if err := validateNetworkingFlags(cmd.Flags().Changed("gateway-class"), f.gatewayClass, f.ingressClass); err != nil {
-				return err
-			}
-			if err := validateCRFlagDependencies(f, createAwsIngressClass); err != nil {
-				return err
-			}
 			operatorPullPolicy, err := operator.ParseImagePullPolicy(operatorImagePullPolicy)
 			if err != nil {
 				return fmt.Errorf("invalid --operator-image-pull-policy %q (%w)", operatorImagePullPolicy, err)
@@ -445,30 +398,9 @@ flags also configure the operator install itself.`,
 			if opts.chart.InstallTimeout < 0 {
 				return fmt.Errorf("--operator-install-timeout must not be negative: %s", opts.chart.InstallTimeout)
 			}
-			crOverrides, err := operator.ParseCROverrides(f.crSet)
+			crOverrides, err := prepareInstance(cmd, f, includeCR)
 			if err != nil {
 				return err
-			}
-			if err := validateVersionOverride(crOverrides); err != nil {
-				return err
-			}
-			if err := validateRetentionOverride(crOverrides); err != nil {
-				return err
-			}
-			if err := validateSizeOverride(crOverrides); err != nil {
-				return err
-			}
-
-			if err := processWandbCR(cmd, f); err != nil {
-				return err
-			}
-
-			// The CR only reconciles this run with --include-cr, so only then is the
-			// resolved version cross-checked against published tags.
-			if includeCR {
-				if err := crossCheckWandbVersion(context.Background(), f, crOverrides); err != nil {
-					return err
-				}
 			}
 
 			opts.chart.Telemetry = telemetryConfig
@@ -1513,6 +1445,57 @@ func validateWandbVersion(version string) error {
 	return serverversion.CheckFloor(version, minWandbVersion)
 }
 
+// prepareInstance handles both deployment paths. Even without a CR the chart
+// can consume the shared pull secrets.
+func prepareInstance(cmd *cobra.Command, f wandbCRFlags, include bool) ([]operator.CROverride, error) {
+	if err := validateObservabilityMode(f.telemetryMode); err != nil {
+		return nil, err
+	}
+	if cmd.Flags().Changed("image-pull-secret") && len(f.imagePullSecrets) == 0 {
+		return nil, errors.New("--image-pull-secret must not be empty")
+	}
+	if err := operator.ValidateImagePullSecretNames(f.imagePullSecrets); err != nil || !include {
+		return nil, err
+	}
+	if cmd.Name() == "operator" {
+		markInstanceFlagGroups(cmd)
+		if err := cmd.ValidateFlagGroups(); err != nil {
+			return nil, err
+		}
+	}
+	if err := validateNetworkingFlags(cmd.Flags().Changed("gateway-class"), f.gatewayClass, f.ingressClass); err != nil {
+		return nil, err
+	}
+	awsIngress, _ := cmd.Flags().GetBool("create-aws-ingress-class")
+	if err := validateCRFlagDependencies(f, awsIngress); err != nil {
+		return nil, err
+	}
+	overrides, err := operator.ParseCROverrides(f.crSet)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := validateVersionOverride(overrides); err != nil {
+		return nil, err
+	}
+	if err := validateRetentionOverride(overrides); err != nil {
+		return nil, err
+	}
+	if err := validateSizeOverride(overrides); err != nil {
+		return nil, err
+	}
+	if err := normalizeMirrorManifestSource(&f, true); err != nil {
+		return nil, err
+	}
+	if err := processWandbCR(cmd, f); err != nil {
+		return nil, err
+	}
+	if err := crossCheckWandbVersion(cmd.Context(), f, overrides); err != nil {
+		return nil, err
+	}
+	return overrides, nil
+}
+
 // effectiveWandbVersion returns the version that will actually deploy: the last
 // `--cr-set spec.wandb.version` override if present, else the resolved value.
 func effectiveWandbVersion(overrides []operator.CROverride, resolved string) string {
@@ -1606,13 +1589,6 @@ func normalizeMirrorManifestSource(f *wandbCRFlags, willReconcile bool) error {
 }
 
 func processWandbCR(cmd *cobra.Command, f wandbCRFlags) error {
-	if cmd.Flags().Changed("image-pull-secret") && len(f.imagePullSecrets) == 0 {
-		return errors.New("--image-pull-secret must not be empty")
-	}
-	if err := operator.ValidateImagePullSecretNames(f.imagePullSecrets); err != nil {
-		return err
-	}
-
 	if f.crFile != "" {
 		var err error
 		wandbCR, err = readCRFile(f.crFile)

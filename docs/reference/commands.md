@@ -62,7 +62,9 @@ wsm deploy-v2 operator [flags]
 
 > These `--observability-otel-*` / `--observability-forward-*` flags configure the operator's telemetry Helm release, so they live on `wsm deploy-v2 operator` only. `--observability-mode` is shared (it also toggles per-service telemetry on the CR — see `wsm deploy-v2 wandb deploy`).
 
-> **Phase split:** by default the operator command installs only the operator stack; it does **not** create the W&B CR. Install the operator stack here, then run `wsm deploy-v2 wandb deploy`. Pass `--include-cr` to do both in one run.
+#### Separate installation and upgrades
+
+By default, `operator` installs the shared services and skips instance files and overrides. Use `wsm deploy-v2 wandb deploy` to create an instance afterward, or pass `--include-cr` to do both in one run.
 
 #### Examples
 

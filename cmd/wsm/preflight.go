@@ -336,15 +336,29 @@ func verbosePreflightDetails(runs []preflight.CheckRun) []string {
 		}
 
 		if run.Result.CoveredBy != "" {
-			details = append(details, fmt.Sprintf(
-				"notice: %s (%s): %s; covered by %s",
+			notice := fmt.Sprintf("notice: %s (%s): %s; covered by %s",
 				run.Result.Check, run.FieldPath,
-				strings.TrimSpace(run.Result.Message), run.Result.CoveredBy,
-			))
+				strings.TrimSpace(run.Result.Message), run.Result.CoveredBy)
+			if networkOnlyInClusterChecks[run.Result.CoveredBy] {
+				notice += "; " + networkOnlyCoverageNote
+			}
+			details = append(details, notice)
 		}
 	}
 	return details
 }
+
+// networkOnlyInClusterChecks are the in-cluster probes that only open a TCP
+// connection, so a local check they cover never had its credentials, TLS or
+// server settings verified.
+var networkOnlyInClusterChecks = map[string]bool{
+	operatorPreflight.ExternalMysqlInClusterCheck:                   true,
+	operatorPreflight.ExternalRedisInClusterCheck:                   true,
+	operatorPreflight.ExternalClickHouseNonReplicatedInClusterCheck: true,
+	operatorPreflight.ExternalClickHouseReplicatedInClusterCheck:    true,
+}
+
+const networkOnlyCoverageNote = "only network reachability from the cluster was verified, not credentials, TLS or server settings; run preflight from a host that can reach the service to verify them"
 
 func actionablePreflightMessage(message string) string {
 	lower := strings.ToLower(message)

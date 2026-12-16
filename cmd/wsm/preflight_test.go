@@ -53,7 +53,7 @@ func TestFormatPreflightResultsVerboseActionableDetails(t *testing.T) {
 		"warning: weaveTrace is enabled and will deploy optional Weave workloads\n",
 		"failure: externalMysqlCheck (spec.mysql.default.externalMysql): cannot connect to mysql.example:3306\n",
 		"failure: discoveryCheck (spec): discovery unavailable\n",
-		"notice: externalRedisCheck (spec.redis.default.externalRedis): not reachable from this machine; covered by externalRedisInClusterCheck\n",
+		"notice: externalRedisCheck (spec.redis.default.externalRedis): not reachable from this machine; covered by externalRedisInClusterCheck; only network reachability from the cluster was verified, not credentials, TLS or server settings; run preflight from a host that can reach the service to verify them\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("verbose output does not contain %q:\n%s", want, got)
@@ -214,5 +214,26 @@ spec:
 	}
 	if onDisk, _ := os.ReadFile(path); string(onDisk) != data {
 		t.Error("readPreflightCR modified the CR file")
+	}
+}
+
+func TestVerboseCoverageNoteOnlyForNetworkOnlyProbes(t *testing.T) {
+	covered := func(check, by string) preflight.CheckRun {
+		return preflight.CheckRun{FieldPath: "spec", Result: operatorPreflight.Result{
+			Check: check, Outcome: operatorPreflight.OutcomeSkipped, Message: "not reachable from this machine", CoveredBy: by,
+		}}
+	}
+	details := verbosePreflightDetails([]preflight.CheckRun{
+		covered(operatorPreflight.ExternalMysqlCheck, operatorPreflight.ExternalMysqlInClusterCheck),
+		covered(operatorPreflight.ExternalObjectStoreS3Check, operatorPreflight.ExternalObjectStoreS3InClusterCheck),
+	})
+	if len(details) != 2 {
+		t.Fatalf("details = %q, want 2 notices", details)
+	}
+	if !strings.Contains(details[0], networkOnlyCoverageNote) {
+		t.Errorf("MySQL notice lacks the network-only note: %q", details[0])
+	}
+	if strings.Contains(details[1], networkOnlyCoverageNote) {
+		t.Errorf("object-store notice has the network-only note: %q", details[1])
 	}
 }

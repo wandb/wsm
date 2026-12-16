@@ -1000,7 +1000,7 @@ Access is one or more of `readOnly`, `readWrite` and `resourceCreate`. The check
 
 #### What happens when you run it
 
-1. **Confirmation.** If any check that will actually run needs `resourceCreate` access, `wsm` lists those checks once and asks `Run them?`. Declining skips those checks while the remaining checks continue. Checks skipped by
+1. **Confirmation.** If any check that will actually run needs `resourceCreate` access, `wsm` lists those checks once and asks `Run them?`. Declining reports those checks as `SKIPPED`, counted in the summary, while the remaining checks continue. Checks skipped by
    `--offline` or by the `skipPreflights` annotation never trigger the prompt.
 2. **Results.** Each result prints as `[OUTCOME] <check>`, where the outcome is `PASS`, `FAIL`, `UNKNOWN` (inconclusive, e.g. a referenced Secret cannot be read) or `SKIPPED`.
 3. **Summary.** WSM prints the numbers of passed, skipped and failed checks. `UNKNOWN` is counted as failed because both outcomes make the command exit non-zero. With `--verbose`, actionable warnings, notices and failure explanations appear after the summary; routine success and skip messages remain hidden.

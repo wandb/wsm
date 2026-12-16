@@ -891,3 +891,44 @@ func TestExecuteChecksLimitsClientToResourceCreatePlans(t *testing.T) {
 		})
 	}
 }
+
+// Declined resourceCreate checks stay in the results as skipped, so the summary counts them as --offline does.
+func TestExecuteChecksReportsDeclinedResourceCreateChecksSkipped(t *testing.T) {
+	cr := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps.wandb.com/v2",
+		"kind":       "WeightsAndBiases",
+		"metadata":   map[string]any{"name": "wandb", "namespace": "wandb"},
+		"spec": map[string]any{
+			"mysql": map[string]any{
+				"default": map[string]any{"externalMysql": map[string]any{
+					"host": map[string]any{"value": "127.0.0.1"},
+					"port": map[string]any{"value": "3306"},
+				}},
+			},
+		},
+	}}
+	plan := slices.DeleteFunc(PlanChecks(cr), func(p PlannedRun) bool { return !NeedsConfirmation(p.Check) })
+	if len(plan) == 0 {
+		t.Skip("no registered resourceCreate check matches the CR")
+	}
+	opts := ExecOptions{
+		DeclinedResourceCreate: true,
+		Resolve: func(context.Context, v2.ValueOrSecret) (string, error) {
+			t.Fatal("resolver called: a declined resource-creating check ran")
+			return "", nil
+		},
+	}
+	if needs := RequiringConfirmation(cr, plan, opts); len(needs) != 0 {
+		t.Errorf("RequiringConfirmation after declining = %v, want none", needs)
+	}
+
+	runs := ExecuteChecks(context.Background(), cr, plan, opts)
+	if len(runs) != len(plan) {
+		t.Fatalf("got %d results for %d declined runs", len(runs), len(plan))
+	}
+	for _, r := range runs {
+		if r.Result.Outcome != operatorPreflight.OutcomeSkipped || !strings.Contains(r.Result.Message, "declined") {
+			t.Errorf("%s = %s %q, want skipped as declined", r.Result.Check, r.Result.Outcome, r.Result.Message)
+		}
+	}
+}

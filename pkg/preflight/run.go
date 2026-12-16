@@ -108,6 +108,10 @@ type ExecOptions struct {
 	// HelmApplyMode describes the installed operator Helm release and how wsm
 	// will upgrade it. Nil makes helmApplyModeCheck report skipped.
 	HelmApplyMode *preflight.HelmApplyModeContext
+	// DeclinedResourceCreate records that the user declined the checks that
+	// create resources. They are reported skipped instead of run, so the
+	// summary still counts them.
+	DeclinedResourceCreate bool
 }
 
 // PlanChecks lists every registered check whose CRField is present in cr without
@@ -152,7 +156,18 @@ func RequiringConfirmation(cr *unstructured.Unstructured, plan []PlannedRun, opt
 }
 
 func willRun(c preflight.Check, opts ExecOptions) bool {
-	return !opts.Offline || c.Type != preflight.TypeCluster
+	return notRunReason(c, opts) == ""
+}
+
+// notRunReason explains why opts keep a check from running, or is empty when it runs.
+func notRunReason(c preflight.Check, opts ExecOptions) string {
+	switch {
+	case opts.Offline && c.Type == preflight.TypeCluster:
+		return fmt.Sprintf("%s check not run offline", c.Type)
+	case opts.DeclinedResourceCreate && NeedsConfirmation(c):
+		return "not run: creating resources in the cluster was declined"
+	}
+	return ""
 }
 
 // plansClusterCheck avoids discovery (and a cluster connection) when no cluster
@@ -272,7 +287,7 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		case unmetDependency(p.Check, passed) != "":
 			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeSkipped, Message: "requires " + unmetDependency(p.Check, passed) + " to pass"}
 		case !willRun(p.Check, opts):
-			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeSkipped, Message: fmt.Sprintf("%s check not run offline", p.Check.Type)}
+			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeSkipped, Message: notRunReason(p.Check, opts)}
 		case decodeInto(p.value, spec) != nil:
 			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeUnknown, Message: fmt.Sprintf("cannot decode %s", p.FieldPath)}
 		default:

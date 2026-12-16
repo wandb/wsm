@@ -242,8 +242,8 @@ func (f optionalComponentFlags) config() *operatorPreflight.OptionalComponentCon
 	}
 }
 
-// runPreflight asks once for all checks that create resources. Declining skips
-// only those checks; every other check still runs.
+// runPreflight asks once for all checks that create resources. Declining reports
+// only those checks as skipped; every other check still runs.
 func runPreflight(ctx context.Context, cr *unstructured.Unstructured, opts preflight.ExecOptions) ([]preflight.CheckRun, error) {
 	plan := preflight.PlanChecks(cr)
 
@@ -253,13 +253,7 @@ func runPreflight(ctx context.Context, cr *unstructured.Unstructured, opts prefl
 			fmt.Printf("  %s (%s)\n", c.Name, joinResourceReqs(c.ResourceReqs))
 		}
 		if !confirmOnStdin("Run them? (If no, these will be skipped and all other checks will still run)") {
-			declined := make(map[string]bool, len(needs))
-			for _, c := range needs {
-				declined[c.Name] = true
-			}
-			plan = slices.DeleteFunc(plan, func(p preflight.PlannedRun) bool {
-				return declined[p.Check.Name]
-			})
+			opts.DeclinedResourceCreate = true
 		}
 		fmt.Println()
 	}

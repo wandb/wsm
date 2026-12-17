@@ -1023,7 +1023,7 @@ the same checks in-cluster during reconcile and reports them in the CR's `status
 An example CR is at `hack/preflight-example.yaml`.
 ### `wsm convert-v2`
 
-Diffs the live v1 CR against the v2 CR the conversion webhook would produce, then runs [`wsm preflight`](#wsm-preflight)'s checks against the converted v2 CR.
+Diffs the live v1 CR against the v2 CR the conversion webhook would produce, then runs only static CR checks against the converted result.
 
 ```bash
 wsm convert-v2 [--context <kubeconfig-context>] [flags]
@@ -1036,19 +1036,19 @@ wsm convert-v2 [--context <kubeconfig-context>] [flags]
 | `--wandb-namespace` | `default` | Namespace of the W&B CR to convert |
 | `-o`, `--output` | — | Output path: the diff file (unified) or the base path for the two files (split) |
 | `--strip-roundtrip` | `false` | Drop the legacy v1-chart/v1-values round-trip annotations that bloat the output |
-| `--skip-preflight` | `false` | Don't run preflight checks against the converted v2 CR |
-| `--operator-chart-version` | `2.0.0-beta.10` | Operator chart version checked by `releaseCompatibilityCheck`; a leading `v` is accepted. |
-| `--operator-version` | chart version | Operator image version checked against the chart and server manifest. When supplied alone, it selects the matching chart version too. |
-| `--operator-chart-repository` | CR mirror or public W&B | OCI repository containing the operator chart. |
-| `--operator-chart-plain-http` | `false` | Use plain HTTP for the operator chart lookup only, for a local mirror populated with `wsm registry mirror --plain-http`. The server-manifest registry keeps HTTPS. |
-| `--operator-namespace` | `wandb-operators` | Namespace of the installed `wandb-operator` Helm release. `helmApplyModeCheck` compares its stored apply method with how wsm upgrades it. |
-| `--acknowledge-legacy-takeover` | `false` | Acknowledge that an existing `apps.wandb.com/v1` CR is converted and taken over immediately when the v2 operator is installed. Without it, `legacyCRTakeoverCheck` fails when a v1 CR is found. |
+| `--skip-preflight` | `false` | Don't run static CR checks against the converted v2 CR |
+| `--operator-chart-version` | `2.0.0-beta.10` | Retained for command compatibility; evaluated by the complete standalone `wsm preflight` suite, not static conversion checks. |
+| `--operator-version` | chart version | Retained for command compatibility; evaluated by the complete standalone `wsm preflight` suite. |
+| `--operator-chart-repository` | CR mirror or public W&B | Retained for command compatibility; the conversion command does not contact this registry. |
+| `--operator-chart-plain-http` | `false` | Retained for command compatibility; the conversion command does not contact the operator chart registry. |
+| `--operator-namespace` | `wandb-operators` | Retained for command compatibility; `helmApplyModeCheck` runs only in the complete standalone suite. |
+| `--acknowledge-legacy-takeover` | `false` | Retained for command compatibility; `legacyCRTakeoverCheck` runs only in the complete standalone suite. |
 | `--moco-enabled` | `true` | Effective `moco.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
 | `--redis-operator-enabled` | `true` | Effective `redis-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
 | `--seaweedfs-operator-enabled` | `true` | Effective `seaweedfs-operator.enabled` Helm value used by `optionalComponentConsistencyCheck`. |
 | `--verbose` | `false` | Print actionable warnings, notices and failure explanations after the preflight summary. |
 
-Like `wsm preflight`, it exits non-zero when a preflight check fails or is unknown; pass `--skip-preflight` to only produce the conversion. Literal v1 MySQL, Redis, ClickHouse and bucket connection values, which the conversion parks in `legacy.operator.wandb.com/*-pending` annotations until the operator moves them into a Secret, are filled into the CR that preflight checks; the written conversion output is unchanged. The release flags select the chart and operator versions checked against the converted CR. Pass the optional-component flags with the effective operator chart values so the converted CR is checked against the deployment configuration. Use `--verbose` to display actionable compatibility and consistency details.
+After writing the converted files, `convert-v2` runs only static checks that validate the candidate CR. It does not inspect Kubernetes resources beyond reading the source v1 CR, connect to configured backends or registries, create probe resources, or write temporary external data. Literal v1 MySQL, Redis, ClickHouse and bucket connection values parked in `legacy.operator.wandb.com/*-pending` annotations are filled into the in-memory CR used by these checks; the written conversion output is unchanged. Pass `--skip-preflight` to produce the conversion without static validation. Use `wsm preflight <converted-v2-file>` to run the complete suite separately.
 
 ## Flag Precedence
 

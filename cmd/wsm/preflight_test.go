@@ -113,6 +113,49 @@ func TestPreflightEntryPointsHaveSharedFlags(t *testing.T) {
 	}
 }
 
+func TestCRPreflightPlanContainsOnlyStaticReadOnlyChecks(t *testing.T) {
+	cr := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps.wandb.com/v2",
+		"kind":       "WeightsAndBiases",
+		"metadata": map[string]any{
+			"name":      "wandb",
+			"namespace": "wandb",
+		},
+		"spec": map[string]any{},
+	}}
+
+	plan := crPreflightPlan(cr)
+	if len(plan) == 0 {
+		t.Fatal("CR preflight plan is empty")
+	}
+
+	seen := map[string]bool{}
+	for _, run := range plan {
+		seen[run.Check.Name] = true
+
+		if run.Check.Type != operatorPreflight.TypeStatic {
+			t.Errorf("%s has type %s, want %s",
+				run.Check.Name, run.Check.Type, operatorPreflight.TypeStatic)
+		}
+		if preflight.NeedsConfirmation(run.Check) {
+			t.Errorf("%s creates cluster resources", run.Check.Name)
+		}
+		if run.Check.Requires(operatorPreflight.ReqReadWrite) {
+			t.Errorf("%s writes to an external system", run.Check.Name)
+		}
+	}
+
+	if !seen[operatorPreflight.HostnameConfigurationCheck] {
+		t.Error("hostnameConfigurationCheck is missing from the CR-only plan")
+	}
+	if seen[operatorPreflight.ServerManifestCheck] {
+		t.Error("serverManifestCheck is present in the CR-only plan")
+	}
+	if seen[operatorPreflight.KubernetesCompatibilityCheck] {
+		t.Error("kubernetesCompatibilityCheck is present in the CR-only plan")
+	}
+}
+
 func TestOptionalComponentFlagsConfig(t *testing.T) {
 	var flags optionalComponentFlags
 	command := &cobra.Command{Use: "test"}

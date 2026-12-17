@@ -244,7 +244,34 @@ func (f optionalComponentFlags) config() *operatorPreflight.OptionalComponentCon
 // checks that write to external systems. Declining either prompt reports only
 // those checks as skipped; every other check still runs.
 func runPreflight(ctx context.Context, cr *unstructured.Unstructured, opts preflight.ExecOptions) ([]preflight.CheckRun, error) {
-	plan := preflight.PlanChecks(cr)
+	return runPreflightPlan(ctx, cr, preflight.PlanChecks(cr), opts)
+}
+
+// runCRPreflight runs only checks that can validate the candidate CR without
+// contacting Kubernetes, registries, or configured backend services.
+func runCRPreflight(ctx context.Context, cr *unstructured.Unstructured, opts preflight.ExecOptions) ([]preflight.CheckRun, error) {
+	// Use the offline resolver so a future static check cannot turn a Secret
+	// reference into an implicit Kubernetes read. Declining resource creation
+	// and external writes likewise guarantees this path never prompts or mutates.
+	opts.Offline = true
+	opts.DeclinedResourceCreate = true
+	opts.DeclinedReadWrite = true
+
+	return runPreflightPlan(ctx, cr, crPreflightPlan(cr), opts)
+}
+
+func crPreflightPlan(cr *unstructured.Unstructured) []preflight.PlannedRun {
+	return slices.DeleteFunc(preflight.PlanChecks(cr), func(run preflight.PlannedRun) bool {
+		return run.Check.Type != operatorPreflight.TypeStatic
+	})
+}
+
+func runPreflightPlan(
+	ctx context.Context,
+	cr *unstructured.Unstructured,
+	plan []preflight.PlannedRun,
+	opts preflight.ExecOptions,
+) ([]preflight.CheckRun, error) {
 
 	if needs := preflight.RequiringConfirmation(cr, plan, opts); len(needs) > 0 {
 		fmt.Println("These checks create resources in the cluster:")

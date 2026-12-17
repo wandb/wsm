@@ -47,24 +47,9 @@ func TestPreflightReleaseVersionResolution(t *testing.T) {
 			wantChart:    defaultOperatorChartVersion,
 		},
 		{
-			name:         "operator override selects matching chart",
-			args:         []string{"--operator-version", "2.0.0-beta.9"},
-			wantOperator: "2.0.0-beta.9",
-			wantChart:    "2.0.0-beta.9",
-		},
-		{
 			name:         "chart override selects matching operator",
 			args:         []string{"--operator-chart-version", "2.0.0-beta.11"},
 			wantOperator: "2.0.0-beta.11",
-			wantChart:    "2.0.0-beta.11",
-		},
-		{
-			name: "explicit mismatch is preserved for validation",
-			args: []string{
-				"--operator-version", "2.0.0-beta.9",
-				"--operator-chart-version", "2.0.0-beta.11",
-			},
-			wantOperator: "2.0.0-beta.9",
 			wantChart:    "2.0.0-beta.11",
 		},
 	}
@@ -77,7 +62,7 @@ func TestPreflightReleaseVersionResolution(t *testing.T) {
 			if err := cmd.ParseFlags(tt.args); err != nil {
 				t.Fatalf("ParseFlags: %v", err)
 			}
-			opts := flags.execOptions(cmd)
+			opts := flags.execOptions()
 			if opts.OperatorVersion != tt.wantOperator || opts.OperatorChartVersion != tt.wantChart {
 				t.Errorf("versions = operator %q, chart %q; want operator %q, chart %q",
 					opts.OperatorVersion, opts.OperatorChartVersion, tt.wantOperator, tt.wantChart)
@@ -93,7 +78,6 @@ func TestPreflightEntryPointsExposeReleaseFlags(t *testing.T) {
 	}
 	for commandName, command := range commands {
 		for _, flagName := range []string{
-			"operator-version",
 			"operator-chart-version",
 			"operator-chart-repository",
 			"operator-chart-plain-http",
@@ -117,7 +101,7 @@ func TestPreflightIsolationNamespaces(t *testing.T) {
 		t.Fatalf("ParseFlags: %v", err)
 	}
 
-	if got, want := flags.execOptions(cmd).IsolationNamespaces, []string{"wandb", "databases", "storage"}; !slices.Equal(got, want) {
+	if got, want := flags.execOptions().IsolationNamespaces, []string{"wandb", "databases", "storage"}; !slices.Equal(got, want) {
 		t.Errorf("IsolationNamespaces = %v, want %v", got, want)
 	}
 }
@@ -140,7 +124,7 @@ func TestPreflightOperatorChartPlainHTTP(t *testing.T) {
 			if err := cmd.ParseFlags(tt.args); err != nil {
 				t.Fatalf("ParseFlags: %v", err)
 			}
-			if got := flags.execOptions(cmd).OperatorChartPlainHTTP; got != tt.want {
+			if got := flags.execOptions().OperatorChartPlainHTTP; got != tt.want {
 				t.Errorf("OperatorChartPlainHTTP = %v, want %v", got, tt.want)
 			}
 		})
@@ -163,7 +147,7 @@ func TestPreflightAcknowledgeLegacyTakeover(t *testing.T) {
 			if err := cmd.ParseFlags(tt.args); err != nil {
 				t.Fatalf("ParseFlags: %v", err)
 			}
-			if got := flags.execOptions(cmd).LegacyCRTakeoverAcknowledged; got != tt.want {
+			if got := flags.execOptions().LegacyCRTakeoverAcknowledged; got != tt.want {
 				t.Errorf("LegacyCRTakeoverAcknowledged = %v, want %v", got, tt.want)
 			}
 		})

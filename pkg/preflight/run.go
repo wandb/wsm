@@ -313,14 +313,17 @@ func ExecuteChecks(ctx context.Context, cr *unstructured.Unstructured, plan []Pl
 		}
 		name := p.Check.Name
 		run := CheckRun{FieldPath: p.FieldPath}
-		switch spec := p.Check.NewSpec(); {
+		spec := p.Check.NewSpec()
+		dependency := unmetDependency(p.Check, passed)
+		notRun := notRunReason(p.Check, opts)
+		switch {
 		case skip[name]:
 			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeSkipped}
 			run.SkippedByCaller = true
-		case unmetDependency(p.Check, passed) != "":
-			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeSkipped, Message: "requires " + unmetDependency(p.Check, passed) + " to pass"}
-		case !willRun(p.Check, opts):
-			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeSkipped, Message: notRunReason(p.Check, opts)}
+		case dependency != "":
+			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeSkipped, Message: "requires " + dependency + " to pass"}
+		case notRun != "":
+			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeSkipped, Message: notRun}
 			run.SkippedByCaller = true
 		case decodeInto(p.value, spec) != nil:
 			run.Result = preflight.Result{Check: name, Outcome: preflight.OutcomeUnknown, Message: fmt.Sprintf("cannot decode %s", p.FieldPath)}

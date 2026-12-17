@@ -982,12 +982,11 @@ Access is one or more of `readOnly`, `readWrite` and `resourceCreate`. The check
   ```
 
 | Flag | Default | Description |
-  |------|---------|-------------|
+|------|---------|-------------|
 | `--context` | current context | Kubeconfig context used to read Secret-backed values (`valueFrom.secretKeyRef`) |
 | `--wandb-namespace` | the CR's `metadata.namespace` | Namespace the CR will be deployed to; overrides `metadata.namespace` and is where referenced Secrets are read |
 | `--offline` | `false` | Do not contact Kubernetes or read Secrets. Cluster checks are reported `SKIPPED`; static and connection checks using literal values still run from the local machine. |
 | `--operator-chart-version` | `2.0.0-beta.10` | Operator chart version checked by `releaseCompatibilityCheck`; a leading `v` is accepted. |
-| `--operator-version` | chart version | Operator image version checked against the chart and server manifest. When supplied without `--operator-chart-version`, it selects the matching chart version too. |
 | `--operator-chart-repository` | CR mirror or public W&B | OCI repository containing the operator chart. |
 | `--operator-chart-plain-http` | `false` | Use plain HTTP for the operator chart lookup only, for a local mirror populated with `wsm registry mirror --plain-http`. The server-manifest registry keeps HTTPS. |
 | `--operator-namespace` | `wandb-operators` | Namespace of the installed `wandb-operator` Helm release. `helmApplyModeCheck` compares its stored apply method with how wsm upgrades it. |
@@ -1038,7 +1037,6 @@ wsm convert-v2 [--context <kubeconfig-context>] [flags]
 | `--strip-roundtrip` | `false` | Drop the legacy v1-chart/v1-values round-trip annotations that bloat the output |
 | `--skip-preflight` | `false` | Don't run static CR checks against the converted v2 CR |
 | `--operator-chart-version` | `2.0.0-beta.10` | Retained for command compatibility; evaluated by the complete standalone `wsm preflight` suite, not static conversion checks. |
-| `--operator-version` | chart version | Retained for command compatibility; evaluated by the complete standalone `wsm preflight` suite. |
 | `--operator-chart-repository` | CR mirror or public W&B | Retained for command compatibility; the conversion command does not contact this registry. |
 | `--operator-chart-plain-http` | `false` | Retained for command compatibility; the conversion command does not contact the operator chart registry. |
 | `--operator-namespace` | `wandb-operators` | Retained for command compatibility; `helmApplyModeCheck` runs only in the complete standalone suite. |

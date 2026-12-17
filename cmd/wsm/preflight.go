@@ -59,8 +59,8 @@ func PreflightCmd() *cobra.Command {
 		  the manifest registry still run from this machine.
 
 		  The server manifest and operator-chart tag are checked with your Docker
-		  credentials (docker login). The operator image defaults to the selected chart
-		  version and can be overridden with --operator-version.
+		  credentials (docker login). The operator image version is the selected chart
+		  version (--operator-chart-version); charts and images are released together.
 
 		  Checks run from the machine running wsm, not from inside the cluster. An endpoint
 		  reachable only from the cluster network (e.g. *.svc, private VPC hosts) may FAIL here
@@ -76,7 +76,7 @@ func PreflightCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			opts := releaseCompatibility.execOptions(cmd)
+			opts := releaseCompatibility.execOptions()
 			opts.Offline = offline
 			if !offline {
 				opts.HelmApplyMode = releaseCompatibility.helmApplyMode()
@@ -133,10 +133,8 @@ func readPreflightCR(path, namespace string) (*unstructured.Unstructured, error)
 }
 
 // preflightReleaseFlags are the release inputs shared by standalone and
-// conversion preflight. Cobra's Changed state distinguishes the built-in chart
-// default from a chart version the user explicitly selected.
+// conversion preflight.
 type preflightReleaseFlags struct {
-	operatorVersion         string
 	operatorChartVersion    string
 	operatorChartRepository string
 	operatorChartPlainHTTP  bool
@@ -146,7 +144,6 @@ type preflightReleaseFlags struct {
 }
 
 func (f *preflightReleaseFlags) addFlags(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&f.operatorVersion, "operator-version", "", "Operator image version; defaults to --operator-chart-version")
 	cmd.Flags().StringVar(&f.operatorChartVersion, "operator-chart-version", defaultOperatorChartVersion, "Operator chart version checked for release compatibility (a leading v is accepted)")
 	cmd.Flags().StringVar(&f.operatorChartRepository, "operator-chart-repository", "", "Operator chart OCI repository; defaults to the CR image-registry mirror or the public W&B repository")
 	cmd.Flags().BoolVar(&f.operatorChartPlainHTTP, "operator-chart-plain-http", false, "Use plain HTTP for the operator chart registry lookup only (e.g. a mirror populated with wsm registry mirror --plain-http)")
@@ -155,18 +152,12 @@ func (f *preflightReleaseFlags) addFlags(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.acknowledgeTakeover, "acknowledge-legacy-takeover", false, "Acknowledge that an existing v1 W&B CR is converted and taken over immediately when the v2 operator is installed")
 }
 
-func (f preflightReleaseFlags) execOptions(cmd *cobra.Command) preflight.ExecOptions {
-	chartVersion := f.operatorChartVersion
-	if f.operatorVersion != "" && !cmd.Flags().Changed("operator-chart-version") {
-		chartVersion = f.operatorVersion
-	}
-	operatorVersion := f.operatorVersion
-	if operatorVersion == "" {
-		operatorVersion = chartVersion
-	}
+func (f preflightReleaseFlags) execOptions() preflight.ExecOptions {
+	// Operator charts and images are released under the same version, so the
+	// chart version is also the operator version the server manifest is checked against.
 	return preflight.ExecOptions{
-		OperatorVersion:         operatorVersion,
-		OperatorChartVersion:    chartVersion,
+		OperatorVersion:         f.operatorChartVersion,
+		OperatorChartVersion:    f.operatorChartVersion,
 		OperatorChartRepository: f.operatorChartRepository,
 		OperatorChartPlainHTTP:  f.operatorChartPlainHTTP,
 		WSMVersion:              preflightWSMVersion(version),

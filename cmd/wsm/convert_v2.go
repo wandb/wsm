@@ -104,7 +104,7 @@ Run 'wsm preflight <converted-v2-file>' separately for the complete suite.`,
 				return nil
 			}
 			fmt.Println("\nRunning CR-only preflight checks against the converted v2 CR...")
-			opts := releaseCompatibility.execOptions(cmd)
+			opts := releaseCompatibility.execOptions()
 			opts.OptionalComponents = optionalComponents.config()
 			runs, err := runCRPreflight(ctx, preflightCR, opts)
 			if err != nil {

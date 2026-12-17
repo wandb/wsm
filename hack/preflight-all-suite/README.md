@@ -38,6 +38,6 @@ To remove the four shared service containers too, run:
 REMOVE_SHARED_SERVICES=true ./hack/preflight-all-suite/teardown.sh
 ```
 
-## Current WSM prerequisite
+## Installer permissions
 
-On `feat/Feature-branch-Preflights`, `installerPermissionsCheck` is currently skipped because the installer authorization inputs are not wired into `pkg/preflight.ExecuteChecks`. That wiring exists on `feat/installer-auth-and-in-cluster-probes` in commit `44da4bb`. Port that commit to the current WSM feature branch before requiring the installer authorization result to be `PASS`; the cluster uses the Kind admin identity and is ready for its SelfSubjectAccessReviews.
+`installerPermissionsCheck` is reported `SKIPPED` because `pkg/preflight.ExecuteChecks` does not yet receive the installer authorization inputs. The suite does not require it to `PASS`. The cluster uses the Kind admin identity, so its SelfSubjectAccessReviews will pass once those inputs are wired.

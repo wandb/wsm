@@ -1,0 +1,82 @@
+apiVersion: apps.wandb.com/v1
+kind: WeightsAndBiases
+metadata:
+  name: wandb-migration
+  namespace: wandb
+spec:
+  chart:
+    url: http://host.docker.internal:28888
+    name: operator-wandb
+    version: "0.45.10"
+  values:
+    global:
+      size: dev
+      host: http://wandb-migration.localhost:8080
+      repositoryPrefix: us-docker.pkg.dev/wandb-production/public
+      imageRegistry: us-docker.pkg.dev/wandb-production/public
+      licenseSecret:
+        name: wandb-license
+        key: license
+      mysql:
+        host: host.docker.internal
+        port: 23306
+        database: wandb_migration
+        user: wandb
+        password: wandb
+      redis:
+        host: host.docker.internal
+        port: 26379
+        password: wandb
+      clickhouse:
+        host: host.docker.internal
+        port: "28123"
+        database: wandb_migration
+        user: wandb
+        password: wandb
+        replicated: false
+      bucket:
+        provider: s3
+        name: host.docker.internal:28333/wandb-migration
+        region: us-east-1
+        secret:
+          secretName: external-objectstore-connection
+          accessKeyName: AccessKey
+          secretKeyName: SecretKey
+      env:
+        GORILLA_USE_PARQUET_HISTORY_STORE: "true"
+    app:
+      install: false
+      image:
+        tag: "0.86.2"
+    api:
+      image:
+        tag: "0.86.2"
+      env:
+        GORILLA_USE_PARQUET_HISTORY_STORE: "true"
+    ingress:
+      install: false
+      create: false
+    mysql:
+      install: false
+    redis:
+      install: false
+    clickhouse:
+      install: false
+    kafka:
+      install: false
+    prometheus:
+      install: false
+    otel:
+      install: false
+    frontend:
+      install: true
+    console:
+      install: false
+    nginx:
+      install: true
+    executor:
+      install: false
+    filemeta:
+      install: false
+    reloader:
+      install: false

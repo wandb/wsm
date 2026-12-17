@@ -1,0 +1,51 @@
+apiVersion: apps.wandb.com/v2
+kind: WeightsAndBiases
+metadata:
+  name: wandb-preflight
+  namespace: wandb
+spec:
+  size: dev
+
+  wandb:
+    hostname: https://wandb.example.com
+    version: "0.86.2"
+    bucketProxy: false
+
+  mysql:
+    default:
+      externalMysql:
+        host: {value: 127.0.0.1}
+        port: {value: "13306"}
+        database: {value: wandb_local}
+        username: {value: wandb}
+        password: {value: wandb}
+
+  redis:
+    default:
+      externalRedis:
+        host: {value: 127.0.0.1}
+        port: {value: "16379"}
+
+  clickhouse:
+    default:
+      externalClickhouse:
+        host: {value: 127.0.0.1}
+        httpPort: {value: "18123"}
+        tcpPort: {value: "19000"}
+        database: {value: wandb}
+        username: {value: wandb}
+        password: {value: wandb}
+        replicated: {value: "false"}
+
+  objectStore:
+    default:
+      externalObjectStore:
+        provider: {value: s3}
+        endpoint: {value: 127.0.0.1}
+        port: {value: "18333"}
+        bucket: {value: wandb}
+        region: {value: us-east-1}
+        tlsEnabled: {value: "false"}
+        forcePathStyle: {value: "true"}
+        accessKey: {value: seaweedfs}
+        secretKey: {value: seaweedfs}

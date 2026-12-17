@@ -1,0 +1,140 @@
+apiVersion: apps.wandb.com/v2
+kind: WeightsAndBiases
+metadata:
+  name: wandb-preflight-all
+  namespace: wandb
+spec:
+  size: dev
+  adminConsoleEnabled: true
+  retentionPolicy:
+    onDelete: detach
+  global:
+    imagePullSecrets:
+      - name: wandb-registry
+    customCACerts:
+      - |
+        -----BEGIN CERTIFICATE-----
+        MIIDJTCCAg2gAwIBAgIURUVQ7Z948wXktvlskQdYkrFNzmYwDQYJKoZIhvcNAQEL
+        BQAwIjEgMB4GA1UEAwwXd2FuZGItcHJlZmxpZ2h0LXRlc3QtY2EwHhcNMjYxMjE2
+        MTg1NzI3WhcNMzYxMjEzMTg1NzI3WjAiMSAwHgYDVQQDDBd3YW5kYi1wcmVmbGln
+        aHQtdGVzdC1jYTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAKbpoh+U
+        01EvceBPjyYsIBnBhlmuxz0IOU6OL23ZrPp81C045sZ0W3m+6D/3S2L9YBHtkFJ8
+        VbyVWgg9C/yX4NOUDOZ5+tGdvBi+AAmkKhiT3fpsc8f+9g22Jr60mu2IgYfrMmHP
+        OCIwmHxuCS3QWoTWb35YDTjNPQSDHiavuiK2cLO8TvgUzRypn1qY0SvXeYAViwJW
+        GwmnDjk16wKnhIUgO9dNX028AFa8vOiGzu8qM19NTRE6nudpdQFduYTIFFB4wZ0s
+        LAjsT0NAQa4G+H2XRhrAAROPC99cv1fMx6/aa0kBqFOLHiqsbz1h6n1cvut/TzAU
+        pt3bMgo6P3UkUjECAwEAAaNTMFEwHQYDVR0OBBYEFCism4LMuL0rMx9GbBWQW8qi
+        j3BUMB8GA1UdIwQYMBaAFCism4LMuL0rMx9GbBWQW8qij3BUMA8GA1UdEwEB/wQF
+        MAMBAf8wDQYJKoZIhvcNAQELBQADggEBAIiBC82fGwOFEBWaoeX2lKJ+dAweNlc1
+        VIQKmt0cS6ssZuS1wgfynQnYLuUrn064/7sXUm1y6XqvnEgyDRIMnaLI8/mLlTN8
+        fG9YYX0nIHr3CX7plSPo0+C2KjZzOKaOaj1s/iQJw2Rw0HMBIAlWOMxOnUUjArve
+        ctJvAqDd4K9TMisOGt7/kAbMX4qkHE/A+Mh9jqI/6tHCKpQ7JbZW/UgQ0l9crTGk
+        YhlaqeM1hoK0Yf4PwsWEEfG5jwx84i8fQV+Ko1UcRFfFynAnf9vT5y/YKvoYIpFZ
+        ld8/bwVi05M0MwA7u4O6+4u9OI8femig1HKYXw/tmxiIJJUa8dC+cN4=
+        -----END CERTIFICATE-----
+    caCertsConfigMap: wandb-ca
+    proxy:
+      httpProxy:
+        value: http://proxy.preflight.test:3128
+      httpsProxy:
+        value: http://proxy.preflight.test:3128
+      noProxy:
+        - .preflight.test
+        - host.docker.internal
+  wandb:
+    hostname: https://wandb.preflight.test
+    version: "0.86.2"
+    bucketProxy: true
+    features: {}
+    serviceAccount:
+      create: false
+      serviceAccountName: wandb-runtime
+    notifications:
+      email:
+        sink:
+          value: smtp://mail.preflight.test:25
+  networking:
+    mode: gateway
+    gatewayAPI:
+      gateway:
+        managed: true
+        gatewayClassName: preflight-envoy
+    tls:
+      secretName: wandb-preflight-tls
+      certManager:
+        clusterIssuer: preflight-selfsigned
+  mysql:
+    default:
+      externalMysql:
+        host:
+          value: host.docker.internal
+        port:
+          value: "13306"
+        database:
+          value: wandb_local
+        username:
+          value: wandb
+        password:
+          valueFrom:
+            secretKeyRef:
+              name: preflight-services
+              key: mysql-password
+  redis:
+    default:
+      externalRedis:
+        host:
+          value: host.docker.internal
+        port:
+          value: "16379"
+  objectStore:
+    default:
+      externalObjectStore:
+        provider:
+          value: s3
+        endpoint:
+          value: host.docker.internal
+        port:
+          value: "18333"
+        bucket:
+          value: wandb
+        region:
+          value: us-east-1
+        tlsEnabled:
+          value: "false"
+        forcePathStyle:
+          value: "true"
+        accessKey:
+          value: seaweedfs
+        secretKey:
+          valueFrom:
+            secretKeyRef:
+              name: preflight-services
+              key: s3-secret-key
+  clickhouse:
+    default:
+      externalClickhouse:
+        host:
+          value: host.docker.internal
+        httpPort:
+          value: "18123"
+        tcpPort:
+          value: "19000"
+        httpScheme:
+          value: http
+        database:
+          value: wandb
+        username:
+          value: wandb
+        password:
+          valueFrom:
+            secretKeyRef:
+              name: preflight-services
+              key: clickhouse-password
+        replicated:
+          value: "false"
+  kafka:
+    managedKafka:
+      namespace: wandb-infra
+      serviceAccount:
+        create: false
+        serviceAccountName: kafka-runtime

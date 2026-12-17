@@ -1,0 +1,64 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: wandb
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: wandb-infra
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: wandb-operators
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: wandb-runtime
+  namespace: wandb
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kafka-runtime
+  namespace: wandb-infra
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: preflight-selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: preflight-envoy
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wandb-preflight-all-app-bc
+  namespace: wandb
+spec:
+  replicas: 0
+  selector:
+    matchLabels:
+      app: wandb-preflight-all-app-bc
+  template:
+    metadata:
+      labels:
+        app: wandb-preflight-all-app-bc
+    spec:
+      containers:
+        - name: legacy-capacity-fixture
+          image: busybox:1.36
+          command: ["sh", "-c", "sleep 3600"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi

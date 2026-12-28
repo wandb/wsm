@@ -128,6 +128,12 @@ func InstallMetricsServer(ctx context.Context) error {
 		return fmt.Errorf("failed to patch metrics-server: %w", err)
 	}
 
+	// Merge the Pod profile so other Pod and container security settings are preserved.
+	seccompPatch := `{"spec":{"template":{"spec":{"securityContext":{"seccompProfile":{"type":"RuntimeDefault","localhostProfile":null}}}}}}`
+	if err := kubectl.PatchDeployment(ctx, "metrics-server", "kube-system", types.MergePatchType, []byte(seccompPatch)); err != nil {
+		return fmt.Errorf("failed to set metrics-server Pod seccomp profile: %w", err)
+	}
+
 	// Wait for metrics-server to be ready
 	if err := WaitForMetricsServer(ctx, 2*time.Minute); err != nil {
 		return fmt.Errorf("metrics-server did not become ready: %w", err)

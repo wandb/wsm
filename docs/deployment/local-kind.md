@@ -21,6 +21,33 @@ wsm deploy-v2 wandb deploy \
   --context kind-wandb-local
 ```
 
+### Kubelet serving certificates
+
+Both `wsm cluster create` and `--setup-k8s-cluster` enable serving certificate
+bootstrap on new Kind clusters. WSM checks each serving request against the
+expected node identity and addresses before approving it. Metrics Server
+uses TLS verification. Reusing a cluster skips approval, and later
+certificate rotations require separate review.
+
+When installing telemetry in `full` or `forward` mode, WSM checks the
+`kubelet-serving` component in the new Kind cluster's deployment marker.
+If the chart supports `telemetry.scrape.kubeletDirect`, WSM enables direct
+scraping automatically for these clusters. Explicit flags take precedence
+over the stored Helm setting, which takes precedence over automatic selection.
+
+The default chart `2.0.0-beta.10` lacks this setting. Automatic selection
+keeps the proxy on that chart. An explicit or previously saved `true`
+requires a compatible chart selected with `--operator-chart-version`.
+Use `--observability-kubelet-direct=false` to switch back to the proxy.
+
+On user-managed clusters, check that VMagent can reach every kubelet on
+port 10250, that the service account CA verifies the serving certificates
+for those node addresses, and that token authentication and webhook
+authorization are enabled before setting `--observability-kubelet-direct`.
+Run `wsm telemetry vmagent --context kind-wandb-local` and open
+[the targets page](http://localhost:8429/targets) to check both
+`kubelet-cadvisor` and `kubelet-volume-stats`.
+
 ### Custom Ports
 
 If ports `8080` and `8443` are in use, specify alternatives:

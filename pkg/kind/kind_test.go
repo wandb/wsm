@@ -14,3 +14,10 @@ func TestGenerateClusterConfigIngressListenAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestServingCertificateBootstrap(t *testing.T) {
+	cfg := generateClusterConfig(2, 8080, 8443, "", "")
+	if len(cfg.KubeadmConfigPatches) != 1 || cfg.KubeadmConfigPatches[0] != "kind: KubeletConfiguration\nserverTLSBootstrap: true" {
+		t.Fatalf("expected a cluster-wide serving TLS patch, got %v", cfg.KubeadmConfigPatches)
+	}
+}

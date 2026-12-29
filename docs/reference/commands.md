@@ -50,6 +50,7 @@ wsm deploy-v2 operator [flags]
 | `--openshift` | `false` | Enable OpenShift compatibility for the operator and bundled managed-service pods (MySQL/moco, Redis, ClickHouse, SeaweedFS), and disables the telemetry pod-log agent (it needs hostPath and root). The bundled frontend still can't run on OpenShift, so bring your own ingress — see [On-Prem Deployment](../deployment/on-prem.md). |
 | `--watchtower-enable-secret-writes` | `false` | Set `WATCHTOWER_ENABLE_SECRET_WRITES` on the operator, granting Watchtower `create/update/patch/delete` on Secrets in the install namespace. **Broad** — that namespace holds the database, object-store, OIDC, license and operator-managed credentials. Off by default; Watchtower can still reference Secrets an admin created out of band. |
 | `--watchtower-enable-db-admin` | `false` | Set `WATCHTOWER_ENABLE_DB_ADMIN` on the operator, enabling Watchtower's email-domain migration, which writes directly to the W&B application database. **Irreversible** bulk rewrite of user records; cluster mode only. Off by default. For the same migration from the CLI, without this flag, see [`wsm user migrate-email-domain`](#wsm-user-migrate-email-domain). |
+| `--observability-kubelet-direct` | automatic | In `full` or `forward` mode, scrape kubelet HTTPS endpoints without granting VMagent `nodes/proxy`. Omit to preserve the installed value. On a [WSM-bootstrapped Kind cluster](../deployment/local-kind.md#kubelet-serving-certificates), supported charts default to direct scraping. Use `=false` to select the API server proxy. |
 | `--observability-forward-endpoint` | — | OTLP endpoint to forward telemetry to. **Required** when `--observability-mode=forward` |
 | `--observability-otel-secret` | — | Name of the OTEL connection secret (`telemetry.otel.secretName`). Chart default `wandb-otel-connection` if unset. Applied when mode is `full` or `forward` |
 | `--observability-otel-protocol` | — | OTEL exporter protocol, e.g. `http/protobuf` or `grpc` (`telemetry.otel.protocol`). Chart default if unset |
@@ -851,12 +852,13 @@ Without `--confirm` it is a dry run: it reports how many accounts and rows match
 
 ## `wsm telemetry`
 
-View the in-cluster telemetry UIs deployed by the v2 operator. The telemetry stack is deployed when the operator is installed with `--observability-mode=full` (Grafana + Victoria stack) or `forward` (Victoria stack only). The services are ClusterIP-only, so each subcommand port-forwards to a service (natively, via client-go — **no `kubectl` binary required**) and opens it in your browser. It first reads the installed telemetry mode from the operator release and prints it; if telemetry is off (or Grafana is requested under `forward`) it exits with a clear message instead of a failed forward. Grafana opens straight to the W&B overview dashboard as an anonymous Viewer (dashboards can be edited but not saved) — no login.
+View the in-cluster telemetry UIs deployed by the v2 operator. The telemetry stack is deployed when the operator is installed with `--observability-mode=full` (Grafana + Victoria stack) or `forward` (Victoria stack only). The services are ClusterIP-only, so each UI subcommand port-forwards to a service (natively, via client-go — **no `kubectl` binary required**) and opens it in your browser. It first reads the installed telemetry mode from the operator release and prints it; if telemetry is off (or Grafana is requested under `forward`) it exits with a clear message instead of a failed forward. Grafana opens straight to the W&B overview dashboard as an anonymous Viewer (dashboards can be edited but not saved) — no login.
 
 ```bash
 wsm telemetry grafana  --context <kubeconfig-context>   # Grafana dashboards (localhost:3000)
 wsm telemetry victoria --context <kubeconfig-context>   # VictoriaMetrics VMUI (localhost:8428/vmui/)
 wsm telemetry logs     --context <kubeconfig-context>   # VictoriaLogs VMUI (localhost:9428/select/vmui/)
+wsm telemetry traces   --context <kubeconfig-context>   # VictoriaTraces VMUI (localhost:10428/select/vmui/)
 wsm telemetry vmagent  --context <kubeconfig-context>   # VMAgent scrape-status UI (localhost:8429/)
 ```
 
@@ -875,9 +877,34 @@ wsm telemetry vmagent  --context <kubeconfig-context>   # VMAgent scrape-status 
 | `grafana` | `grafana-service` | 3000 | | `full` |
 | `victoria` | `vmsingle-victoria-instance` | 8428 | `/vmui/` | `full` or `forward` |
 | `logs` | `vlsingle-victoria-logs` | 9428 | `/select/vmui/` | `full` or `forward` |
+| `traces` | `vtsingle-victoria-traces` | 10428 | `/select/vmui/` | `full` or `forward` |
 | `vmagent` | `vmagent-victoria-agent` | 8429 | `/` | `full` or `forward` |
 
-Each subcommand takes `--service` (override the resolved Service name), `--local-port` (0 for an OS-assigned port), `--remote-port`, and `--no-browser`. Services are looked up by their well-known names (above); if the operator has renamed one, pass `--service` to point at it.
+Each UI subcommand takes `--service` (override the resolved Service name), `--local-port` (0 for an OS-assigned port), `--remote-port`, and `--no-browser`. Services are looked up by their well-known names (above); if the operator has renamed one, pass `--service` to point at it.
+
+### `wsm telemetry verify`
+
+Run a one-time check of direct kubelet scraping in a `full` or `forward`
+install with `telemetry.scrape.kubeletDirect=true`.
+
+```bash
+wsm telemetry verify --context kind-wandb-local --wandb-namespace wandb
+```
+
+The command expects one VMagent pod and checks both scrape targets on
+every node for direct HTTPS URLs, TLS verification and recent successful
+scrapes. It checks CPU and memory series in VictoriaMetrics, the absence of
+the chart's proxy role and binding, and the service account's effective
+access to `nodes/metrics` and `nodes/proxy`. A failed check exits nonzero.
+Missing volume usage statistics produce a warning by default. Add
+`--require-volume-stats` to fail if no `kubelet_volume_stats_available_bytes`
+series are present.
+
+Verification uses the Kubernetes API directly. It needs permission to
+list nodes and pods, read VMNodeScrapes, ClusterRoles and ClusterRoleBindings,
+create SubjectAccessReviews and access the VMagent and VictoriaMetrics
+service proxies. It does not read the Helm release or use `--operator-namespace`.
+No browser, local port forward or Tilt session is required.
 
 ---
 

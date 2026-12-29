@@ -6,8 +6,10 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/wandb/operator/pkg/kubeletverify"
 	"github.com/wandb/wsm/pkg/kubectl"
 	"github.com/wandb/wsm/pkg/observability/telemetry"
 	"github.com/wandb/wsm/pkg/operator"
@@ -17,19 +19,16 @@ func init() {
 	rootCmd.AddCommand(TelemetryCmd())
 }
 
-// TelemetryCmd groups the helpers for viewing the in-cluster telemetry UIs deployed by the v2 operator
-// when installed with --observability-mode=full (Grafana + Victoria) or forward (Victoria only). Those
-// services are ClusterIP-only, so each subcommand port-forwards to one (natively, no kubectl binary) and
-// opens it in a browser; press Ctrl+C to stop.
+// TelemetryCmd groups the telemetry UI and diagnostic commands.
 func TelemetryCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "telemetry",
-		Short: "View the in-cluster telemetry UIs (Grafana, VictoriaMetrics) of a v2 W&B install",
-		Long: `View the in-cluster telemetry UIs deployed by the v2 operator.
+		Short: "View telemetry UIs and verify direct kubelet scraping",
+		Long: `View the telemetry UIs deployed by the v2 operator or verify direct kubelet scraping.
 
 The telemetry stack is deployed when the operator is installed with
 --observability-mode=full (Grafana + Victoria stack) or forward (Victoria
-stack only). Its services are ClusterIP-only, so these subcommands port-forward
+stack only). Its services are ClusterIP-only, so UI subcommands port-forward
 to a service and open it in a browser; press Ctrl+C to stop.`,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			kubeContext, _ := cmd.Flags().GetString("context")
@@ -46,6 +45,39 @@ to a service and open it in a browser; press Ctrl+C to stop.`,
 		cmd.AddCommand(telemetryUICmd(ui))
 	}
 
+	cmd.AddCommand(telemetryVerifyCmd())
+	return cmd
+}
+
+func telemetryVerifyCmd() *cobra.Command {
+	var requireVolumeStats bool
+	cmd := &cobra.Command{
+		Use:   "verify",
+		Short: "Verify direct kubelet scraping, VMagent permissions and metric ingestion",
+		Long: `Check direct kubelet scraping on every node in a full or forward install.
+Requires telemetry.scrape.kubeletDirect=true. Queries the live Kubernetes
+resources and Victoria APIs without opening a local port or browser.
+A failed check exits nonzero.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ns, err := cmd.Flags().GetString("wandb-namespace")
+			if err != nil {
+				return err
+			}
+			_, client, err := kubectl.GetClientset()
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
+			defer cancel()
+			if err := kubeletverify.Verify(ctx, client, ns, requireVolumeStats); err != nil {
+				return fmt.Errorf("direct kubelet verification in %q failed: %w", ns, err)
+			}
+			cmd.Println("Direct kubelet verification passed")
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&requireVolumeStats, "require-volume-stats", false, "Fail when no kubelet_volume_stats_available_bytes series are present")
 	return cmd
 }
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wandb/operator/pkg/kindcerts"
 	"github.com/wandb/wsm/pkg/kubectl"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -46,6 +47,15 @@ func CreateCluster(ctx context.Context, name string, workers int, httpPort int32
 		cluster.CreateWithDisplaySalutation(true),
 	); err != nil {
 		return fmt.Errorf("failed to create kind cluster: %w", err)
+	}
+
+	// Scope approval to the cluster we just created, regardless of the active context.
+	kubeconfig, err := provider.KubeConfig(name, false)
+	if err != nil {
+		return fmt.Errorf("get new Kind cluster kubeconfig: %w", err)
+	}
+	if err := kindcerts.Bootstrap(ctx, []byte(kubeconfig), name, workers); err != nil {
+		return fmt.Errorf("bootstrap kubelet serving certificates: %w", err)
 	}
 
 	if insecureRegistryHost != "" {
@@ -120,12 +130,6 @@ func InstallMetricsServer(ctx context.Context) error {
 
 	if err := kubectl.ApplyYAML(ctx, manifest); err != nil {
 		return fmt.Errorf("failed to install metrics-server: %w", err)
-	}
-
-	// Patch metrics-server for Kind (insecure TLS)
-	patchJSON := `[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]`
-	if err := kubectl.PatchDeployment(ctx, "metrics-server", "kube-system", types.JSONPatchType, []byte(patchJSON)); err != nil {
-		return fmt.Errorf("failed to patch metrics-server: %w", err)
 	}
 
 	// Merge the Pod profile so other Pod and container security settings are preserved.
@@ -216,7 +220,9 @@ nodeRegistration:
 `},
 	}
 
-	kindConfig := config.Cluster{}
+	kindConfig := config.Cluster{
+		KubeadmConfigPatches: []string{"kind: KubeletConfiguration\nserverTLSBootstrap: true"},
+	}
 	kindConfig.Nodes = make([]config.Node, workers+1)
 	kindConfig.Nodes[0] = controlPlane
 	for i := 0; i < workers; i++ {

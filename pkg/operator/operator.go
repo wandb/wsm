@@ -1086,7 +1086,11 @@ func DeployOperator(
 			return fmt.Errorf("unexpected release type for %q", releaseName)
 		}
 		values, _ := release.Config["telemetry"].(map[string]interface{})
-		existingTelemetryMode = telemetry.ParseValues(values).Mode
+		installed := telemetry.ParseValues(values)
+		existingTelemetryMode = installed.Mode
+		if telemetryConfig.KubeletDirect == nil {
+			telemetryConfig.KubeletDirect = installed.KubeletDirect
+		}
 		if installedNamespace, _ := values["namespace"].(string); installedNamespace != "" {
 			existingTelemetryNamespace = installedNamespace
 		}
@@ -1099,6 +1103,21 @@ func DeployOperator(
 	}
 	if mirror != nil {
 		operatorImage["repository"] = mirror.Host + "/wandb/operator"
+	}
+
+	// Check support before cleanup or the CRD preparation release changes the cluster.
+	installClient := action.NewInstall(actionConfig)
+	installClient.Version = chartVersion
+	cp, err := installClient.LocateChart(chartRef, settings)
+	if err != nil {
+		return fmt.Errorf("failed to locate chart: %w", err)
+	}
+	chartRequested, err := loader.Load(cp)
+	if err != nil {
+		return fmt.Errorf("failed to load chart: %w", err)
+	}
+	if err := configureKubeletDirect(ctx, &telemetryConfig, chartRequested, settings.KubeContext); err != nil {
+		return fmt.Errorf("operator chart %s: %w", chartVersion, err)
 	}
 
 	telemetryValues := telemetry.BuildValues(telemetryConfig)
@@ -1206,10 +1225,7 @@ func DeployOperator(
 		if installTimeout > 0 {
 			upgradeClient.Timeout = installTimeout
 		}
-		cp, err := upgradeClient.LocateChart(chartRef, settings)
-		if err != nil {
-			return fmt.Errorf("failed to locate chart: %w", err)
-		}
+		// Helm mutates chart dependencies, so each upgrade needs a fresh copy.
 		chartRequested, err := loader.Load(cp)
 		if err != nil {
 			return fmt.Errorf("failed to load chart: %w", err)
@@ -1301,26 +1317,11 @@ func DeployOperator(
 		}
 		return enableTelemetryWithRetry()
 	} else {
-		// Create install action
-		installClient := action.NewInstall(actionConfig)
 		installClient.Namespace = namespace
 		installClient.ReleaseName = releaseName
-		installClient.Version = chartVersion
 		installClient.WaitStrategy = "hookOnly"
 		if installTimeout > 0 {
 			installClient.Timeout = installTimeout
-		}
-
-		// Get the chart
-		cp, err := installClient.LocateChart(chartRef, settings)
-		if err != nil {
-			return fmt.Errorf("failed to locate chart: %w", err)
-		}
-
-		// Load the chart
-		chartRequested, err := loader.Load(cp)
-		if err != nil {
-			return fmt.Errorf("failed to load chart: %w", err)
 		}
 
 		// With telemetry on, a single install races the VictoriaMetrics webhook

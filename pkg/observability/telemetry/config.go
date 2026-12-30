@@ -50,6 +50,7 @@ type Config struct {
 	// flips it on when it's managing KSM under full mode, else the installed KSM
 	// emits kube_* metrics that nothing scrapes.
 	ScrapeKubeStateMetrics bool
+	ScrapeKubeletDirect    bool
 }
 
 // BuildValues renders a Config into the operator chart's telemetry.* values
@@ -74,8 +75,15 @@ func BuildValues(t Config) map[string]interface{} {
 		values["otel"] = otel
 	}
 
+	scrape := map[string]interface{}{}
 	if t.ScrapeKubeStateMetrics {
-		values["scrape"] = map[string]interface{}{"kubeStateMetrics": true}
+		scrape["kubeStateMetrics"] = true
+	}
+	if t.ScrapeKubeletDirect {
+		scrape["kubeletDirect"] = true
+	}
+	if len(scrape) > 0 {
+		values["scrape"] = scrape
 	}
 
 	if crds := crdToggles(t.Mode); crds != nil {
@@ -431,6 +439,7 @@ func ParseValues(values map[string]interface{}) Config {
 	}
 	if scrape, ok := values["scrape"].(map[string]interface{}); ok {
 		t.ScrapeKubeStateMetrics, _ = scrape["kubeStateMetrics"].(bool)
+		t.ScrapeKubeletDirect, _ = scrape["kubeletDirect"].(bool)
 	}
 	if fwd, ok := values["forwarding"].(map[string]interface{}); ok {
 		if otlp, ok := fwd["otlp"].(map[string]interface{}); ok {

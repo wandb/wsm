@@ -554,6 +554,7 @@ flags also configure the operator install itself.`,
 
 	// Chart-only telemetry knobs. These configure the operator's telemetry Helm release, so they
 	// belong to `operator` alone — `wandb deploy` only applies the CR and can't honor them.
+	cmd.Flags().Bool("observability-kubelet-direct", false, "Scrape kubelet metrics directly instead of through the API server proxy (requires trusted kubelet certificates and node connectivity)")
 	cmd.Flags().String("observability-forward-endpoint", "", "OTLP endpoint to forward telemetry to (required when --observability-mode=forward)")
 	cmd.Flags().String("observability-otel-secret", "", "Name of the OTEL connection secret (telemetry.otel.secretName; defaults to the chart's wandb-otel-connection; applied when --observability-mode=full|forward)")
 	cmd.Flags().String("observability-otel-protocol", "", "OTEL exporter protocol, e.g. http/protobuf or grpc (telemetry.otel.protocol; chart default if unset)")
@@ -567,7 +568,7 @@ flags also configure the operator install itself.`,
 	setFlagGroup(fs, flagGroupOperator, "operator-chart-version", "operator-namespace", "operator-install-timeout", "operator-image-pull-policy", "include-cr", "allow-unsupported-arch", "openshift")
 	setFlagGroup(fs, flagGroupSharedInfra, "install-cert-manager", "install-nginx-gateway", "install-kube-state-metrics", "enable-gateway-api", "gateway-api-crd-url", "skip-gateway-api-crds")
 	setFlagGroup(fs, flagGroupKind, "setup-k8s-cluster", "cluster-name", "workers", "kind-node-image")
-	setFlagGroup(fs, flagGroupObservability, "observability-forward-endpoint", "observability-otel-secret", "observability-otel-protocol", "observability-otel-service-name", "observability-otel-resource-attributes", "observability-forward-protocol", "observability-forward-headers")
+	setFlagGroup(fs, flagGroupObservability, "observability-kubelet-direct", "observability-forward-endpoint", "observability-otel-secret", "observability-otel-protocol", "observability-otel-service-name", "observability-otel-resource-attributes", "observability-forward-protocol", "observability-forward-headers")
 	setFlagGroup(fs, flagGroupWatchtower, "watchtower-enable-secret-writes", "watchtower-enable-db-admin")
 
 	cmd.AddCommand(operatorOpenShiftStatusCmd())
@@ -1562,16 +1563,18 @@ func wandbCRFlagsFrom(cmd *cobra.Command) wandbCRFlags {
 // These flags live on `deploy-v2 operator` only (see operatorDeployCmd).
 func telemetryConfigFrom(cmd *cobra.Command) telemetry.Config {
 	str := func(name string) string { v, _ := cmd.Flags().GetString(name); return v }
+	kubeletDirect, _ := cmd.Flags().GetBool("observability-kubelet-direct")
 	headers, _ := cmd.Flags().GetStringToString("observability-forward-headers")
 	return telemetry.Config{
-		Mode:              str("observability-mode"),
-		ForwardEndpoint:   str("observability-forward-endpoint"),
-		OtelSecretName:    str("observability-otel-secret"),
-		OtelProtocol:      str("observability-otel-protocol"),
-		OtelServiceName:   str("observability-otel-service-name"),
-		OtelResourceAttrs: str("observability-otel-resource-attributes"),
-		ForwardProtocol:   str("observability-forward-protocol"),
-		ForwardHeaders:    headers,
+		Mode:                str("observability-mode"),
+		ScrapeKubeletDirect: kubeletDirect,
+		ForwardEndpoint:     str("observability-forward-endpoint"),
+		OtelSecretName:      str("observability-otel-secret"),
+		OtelProtocol:        str("observability-otel-protocol"),
+		OtelServiceName:     str("observability-otel-service-name"),
+		OtelResourceAttrs:   str("observability-otel-resource-attributes"),
+		ForwardProtocol:     str("observability-forward-protocol"),
+		ForwardHeaders:      headers,
 	}
 }
 

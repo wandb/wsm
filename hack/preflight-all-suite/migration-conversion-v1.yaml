@@ -1,0 +1,91 @@
+apiVersion: apps.wandb.com/v1
+kind: WeightsAndBiases
+metadata:
+  annotations:
+    kubectl.kubernetes.io/last-applied-configuration: |
+      {"apiVersion":"apps.wandb.com/v1","kind":"WeightsAndBiases","metadata":{"annotations":{},"name":"wandb-migration","namespace":"wandb"},"spec":{"chart":{"name":"operator-wandb","url":"http://host.docker.internal:28888","version":"0.45.10"},"values":{"api":{"env":{"GORILLA_USE_PARQUET_HISTORY_STORE":"true"},"image":{"tag":"0.86.2"}},"app":{"image":{"tag":"0.86.2"},"install":false},"clickhouse":{"install":false},"console":{"install":false},"executor":{"install":false},"filemeta":{"install":false},"frontend":{"install":true},"global":{"bucket":{"name":"host.docker.internal:28333/wandb-migration","provider":"s3","region":"us-east-1","secret":{"accessKeyName":"AccessKey","secretKeyName":"SecretKey","secretName":"external-objectstore-connection"}},"clickhouse":{"database":"wandb_migration","host":"host.docker.internal","password":"wandb","port":"28123","replicated":false,"user":"wandb"},"env":{"GORILLA_USE_PARQUET_HISTORY_STORE":"true"},"host":"http://wandb-migration.localhost:8080","imageRegistry":"us-docker.pkg.dev/wandb-production/public","licenseSecret":{"key":"license","name":"wandb-license"},"mysql":{"database":"wandb_migration","host":"host.docker.internal","password":"wandb","port":23306,"user":"wandb"},"redis":{"host":"host.docker.internal","password":"wandb","port":26379},"repositoryPrefix":"us-docker.pkg.dev/wandb-production/public","size":"dev"},"ingress":{"create":false,"install":false},"kafka":{"install":false},"mysql":{"install":false},"nginx":{"install":true},"otel":{"install":false},"prometheus":{"install":false},"redis":{"install":false},"reloader":{"install":false}}}}
+    legacy.operator.wandb.com/v1-chart: '{"name":"operator-wandb","url":"http://host.docker.internal:28888","version":"0.45.10"}'
+    legacy.operator.wandb.com/v1-values: '{"api":{"env":{"GORILLA_USE_PARQUET_HISTORY_STORE":"true"},"image":{"tag":"0.86.2"}},"app":{"image":{"tag":"0.86.2"},"install":false},"clickhouse":{"install":false},"console":{"install":false},"executor":{"install":false},"filemeta":{"install":false},"frontend":{"install":true},"global":{"bucket":{"name":"host.docker.internal:28333/wandb-migration","provider":"s3","region":"us-east-1","secret":{"accessKeyName":"AccessKey","secretKeyName":"SecretKey","secretName":"external-objectstore-connection"}},"clickhouse":{"database":"wandb_migration","host":"host.docker.internal","password":"wandb","port":"28123","replicated":false,"user":"wandb"},"env":{"GORILLA_USE_PARQUET_HISTORY_STORE":"true"},"host":"http://wandb-migration.localhost:8080","imageRegistry":"us-docker.pkg.dev/wandb-production/public","licenseSecret":{"key":"license","name":"wandb-license"},"mysql":{"database":"wandb_migration","host":"host.docker.internal","password":"wandb","port":23306,"user":"wandb"},"redis":{"host":"host.docker.internal","password":"wandb","port":26379},"repositoryPrefix":"us-docker.pkg.dev/wandb-production/public","size":"dev"},"ingress":{"create":false,"install":false},"kafka":{"install":false},"mysql":{"install":false},"nginx":{"install":true},"otel":{"install":false},"prometheus":{"install":false},"redis":{"install":false},"reloader":{"install":false}}'
+    preflight-test/reconcile-at: "1797526733"
+  finalizers:
+  - finalizer.app.wandb.com
+  - wandb.apps.wandb.com/cleanup
+  name: wandb-migration
+  namespace: wandb
+spec:
+  chart:
+    name: operator-wandb
+    url: http://host.docker.internal:28888
+    version: 0.45.10
+  values:
+    api:
+      env:
+        GORILLA_USE_PARQUET_HISTORY_STORE: "true"
+      image:
+        tag: 0.86.2
+    app:
+      image:
+        tag: 0.86.2
+      install: false
+    clickhouse:
+      install: false
+    console:
+      install: false
+    executor:
+      install: false
+    filemeta:
+      install: false
+    frontend:
+      install: true
+    global:
+      bucket:
+        name: host.docker.internal:28333/wandb-migration
+        provider: s3
+        region: us-east-1
+        secret:
+          accessKeyName: AccessKey
+          secretKeyName: SecretKey
+          secretName: external-objectstore-connection
+      clickhouse:
+        database: wandb_migration
+        host: host.docker.internal
+        password: wandb
+        port: "28123"
+        replicated: false
+        user: wandb
+      env:
+        GORILLA_USE_PARQUET_HISTORY_STORE: "true"
+      host: http://wandb-migration.localhost:8080
+      imageRegistry: us-docker.pkg.dev/wandb-production/public
+      licenseSecret:
+        key: license
+        name: wandb-license
+      mysql:
+        database: wandb_migration
+        host: host.docker.internal
+        password: wandb
+        port: 23306
+        user: wandb
+      redis:
+        host: host.docker.internal
+        password: wandb
+        port: 26379
+      repositoryPrefix: us-docker.pkg.dev/wandb-production/public
+      size: dev
+    ingress:
+      create: false
+      install: false
+    kafka:
+      install: false
+    mysql:
+      install: false
+    nginx:
+      install: true
+    otel:
+      install: false
+    prometheus:
+      install: false
+    redis:
+      install: false
+    reloader:
+      install: false

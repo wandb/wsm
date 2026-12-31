@@ -12,6 +12,7 @@ import (
 	"github.com/wandb/wsm/pkg/kubectl"
 	"github.com/wandb/wsm/pkg/operator"
 	"github.com/wandb/wsm/pkg/preflight"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	sigsyaml "sigs.k8s.io/yaml"
 )
 
@@ -29,24 +30,32 @@ var roundTripAnnotations = []string{
 // side-by-side compare in an editor.
 func ConvertV2Cmd() *cobra.Command {
 	var (
-		kubeContext    string
-		wandbName      string
-		wandbNamespace string
-		outputPath     string
-		stripRoundTrip bool
-		skipPreflight  bool
+		kubeContext          string
+		wandbName            string
+		wandbNamespace       string
+		outputPath           string
+		stripRoundTrip       bool
+		skipPreflight        bool
+		releaseCompatibility preflightReleaseFlags
+		optionalComponents   optionalComponentFlags
+		verbose              bool
 	)
 
 	cmd := &cobra.Command{
 		Use:   "convert-v2",
-		Short: "Diff the live v1 WeightsAndBiases CR against the v2 CR the conversion webhook would produce",
+		Short: "Preview a v1-to-v2 CR conversion and validate the resulting CR",
 		Long: `Read the live apps.wandb.com/v1 WeightsAndBiases CR from the cluster, run the
 operator's conversion-webhook logic client-side, and show how it converts to the
 apps.wandb.com/v2 CR it would produce.
 
 No operator or conversion webhook needs to be installed: the conversion code is
 compiled in from the operator version wsm is built against, so the output matches
-what the in-cluster webhook would emit after upgrade.`,
+what the in-cluster webhook would emit after upgrade.
+
+After writing the converted CR, the command runs only static checks that validate
+the candidate CR itself. It does not contact configured backends, inspect other
+cluster resources, create probe resources, or write temporary external data.
+Run 'wsm preflight <converted-v2-file>' separately for the complete suite.`,
 
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if kubeContext != "" {
@@ -58,6 +67,17 @@ what the in-cluster webhook would emit after upgrade.`,
 			v1CR, v2CR, err := operator.ConvertV1CRToV2(ctx, wandbName, wandbNamespace)
 			if err != nil {
 				return err
+			}
+
+			// Built before --strip-roundtrip runs: the v1 round-trip annotations mark the CR as converted
+			// from v1, which the v1 migration checks need. The parked v1 literals are filled in so the
+			// checks see the CR the reconciler will produce.
+			var preflightCR *unstructured.Unstructured
+			if !skipPreflight {
+				preflightCR, err = preflight.WithLegacyPendingValues(v2CR)
+				if err != nil {
+					return err
+				}
 			}
 
 			if stripRoundTrip {
@@ -83,15 +103,21 @@ what the in-cluster webhook would emit after upgrade.`,
 			if skipPreflight {
 				return nil
 			}
-			if !preflight.Available {
-				fmt.Println("\nSkipping preflight checks: not available with this operator version.")
-				return nil
+			fmt.Println("\nRunning CR-only preflight checks against the converted v2 CR...")
+			opts := releaseCompatibility.execOptions()
+			opts.OptionalComponents = optionalComponents.config()
+			runs, err := runCRPreflight(ctx, preflightCR, opts)
+			if err != nil {
+				return err
 			}
-
-			fmt.Println("\nRunning preflight checks against the converted v2 CR...")
-			runs := preflight.RunChecks(ctx, v2CR, nil)
-			printPreflightResults(runs)
-			return preflight.Err(runs)
+			printPreflightResults(runs, verbose)
+			if err := preflight.Err(runs); err != nil {
+				// The result lines and summary already communicate the failure. Avoid
+				// Cobra appending a second, field-path-heavy error line.
+				cmd.SilenceErrors = true
+				return err
+			}
+			return nil
 		},
 	}
 
@@ -100,7 +126,10 @@ what the in-cluster webhook would emit after upgrade.`,
 	cmd.Flags().StringVar(&wandbNamespace, "wandb-namespace", "default", "Namespace of the W&B CR to convert")
 	cmd.Flags().StringVarP(&outputPath, "output", "o", "", "Output path: the diff file (unified) or the base path for the two files (split)")
 	cmd.Flags().BoolVar(&stripRoundTrip, "strip-roundtrip", false, "Drop the legacy v1-chart/v1-values round-trip annotations that bloat the output")
-	cmd.Flags().BoolVar(&skipPreflight, "skip-preflight", false, "Don't run preflight checks against the converted v2 CR")
+	cmd.Flags().BoolVar(&skipPreflight, "skip-preflight", false, "Don't run CR-only preflight checks against the converted v2 CR")
+	releaseCompatibility.addFlags(cmd)
+	optionalComponents.addFlags(cmd)
+	cmd.Flags().BoolVar(&verbose, "verbose", false, "Print actionable warnings, notices, and failure explanations after the preflight summary")
 	return cmd
 }
 

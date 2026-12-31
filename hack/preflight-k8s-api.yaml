@@ -1,0 +1,36 @@
+apiVersion: apps.wandb.com/v2
+kind: WeightsAndBiases
+metadata:
+  name: preflight-api-test
+  namespace: default
+  annotations:
+    skipPreflights: "serverManifestCheck,clusterCapacityCheck"
+spec:
+  networking:
+    mode: gateway
+    gatewayAPI:
+      gateway:
+        managed: true
+        gatewayClassName: nginx
+
+  mysql:
+    default:
+      managedMysql: {}
+
+  redis:
+    standalone:
+      managedRedis:
+        sentinel:
+          enabled: false
+    sentinel:
+      managedRedis:
+        sentinel:
+          enabled: true
+
+  objectStore:
+    default:
+      managedObjectStore: {}
+
+  clickhouse:
+    default:
+      managedClickhouse: {}
